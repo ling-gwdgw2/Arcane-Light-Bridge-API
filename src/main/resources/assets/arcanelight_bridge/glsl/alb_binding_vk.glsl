@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Arcane Light Bridge — Future Vulkan 1.3 Backend Binding (ABI v1.3: MC 26.x+ Blaze3D Vulkan / Iris Aperture)
+// Reads bit-identical 4,096-byte (256 x vec4) std430 storage buffer + 256x130 R8 Toroidal 8-Y-bit-packed
+// 64x64x64 voxel atlas + 4x4x4 macro rows (128..129) with Reverse-Z depth & Vulkan NDC Y-flip.
+
+#ifndef ALB_BINDING_GLSL
+#define ALB_BINDING_GLSL
+
+layout(std430, set = 2, binding = 7) readonly buffer AlbLightBuffer {
+    vec4 albData[256];
+};
+layout(set = 2, binding = 8) uniform sampler2D albVoxelTex;
+
+vec4 albFetchVec4(int idx) {
+    return albData[idx];
+}
+
+float albFetchVoxelSlabByte(int tx, int slabY, int tz) {
+    int tileY = slabY >> 2;
+    int tileX = slabY & 3;
+    int px = (tileX << 6) + tx;
+    int py = (tileY << 6) + tz;
+    return floor(texelFetch(albVoxelTex, ivec2(px, py), 0).r * 255.0 + 0.5);
+}
+
+// ABI v1.3: Fetches one 4x4x4 macro-occupancy byte (8 macro-Y layers, 0.0..255.0) from rows 128..129
+float albFetchMacroSlabByte(int mx, int macroSlabY, int mz) {
+    int px = (mz << 4) + mx;
+    int py = 128 + macroSlabY;
+    return floor(texelFetch(albVoxelTex, ivec2(px, py), 0).r * 255.0 + 0.5);
+}
+
+bool albTestByteBit(float byteVal, int bit) {
+    return (int(byteVal + 0.5) & (1 << bit)) != 0;
+}
+
+bool albTestMaskBit24(float maskVal, int bit) {
+    return (int(maskVal) & (1 << bit)) != 0;
+}
+
+bool albHasFeatureFlag(float flagsVal, int bitIndex) {
+    return (int(flagsVal + 0.5) & (1 << bitIndex)) != 0;
+}
+
+// Vulkan top-left screen UV -> flip Y to match canonical OpenGL bottom-up 8x6 tile grid
+vec4 albFetchTileMask(vec2 screenUv) {
+    float flippedY = 1.0 - clamp(screenUv.y, 0.0, 0.9999);
+    int tx = clamp(int(floor(clamp(screenUv.x, 0.0, 0.9999) * 8.0)), 0, 7);
+    int ty = clamp(int(floor(flippedY * 6.0)), 0, 5);
+    return albData[196 + ty * 8 + tx];
+}
+
+float albFetchVoxelToroidal(int vx, int vy, int vz, int origModX, int origModY, int origModZ) {
+    if (vx < 0 || vx >= 64 || vy < 0 || vy >= 64 || vz < 0 || vz >= 64) {
+        return 0.0;
+    }
+    int tx = (origModX + vx) & 63;
+    int ty = (origModY + vy) & 63;
+    int tz = (origModZ + vz) & 63;
+    int slabY = ty >> 3;
+    int bitY = ty & 7;
+    float byteVal = albFetchVoxelSlabByte(tx, slabY, tz);
+    return albTestByteBit(byteVal, bitY) ? 1.0 : 0.0;
+}
+
+float albFetchVoxel(int vx, int vy, int vz) {
+    vec4 vMeta1 = albData[195];
+    return albFetchVoxelToroidal(
+        vx, vy, vz,
+        int(vMeta1.x + 0.5), int(vMeta1.y + 0.5), int(vMeta1.z + 0.5)
+    );
+}
+
+float albSampleDepth(sampler2D depthSampler, vec2 uv) {
+    return texture(depthSampler, uv).r;
+}
+
+// Exact positive linear view-space distance (-viewZ in blocks) for Vulkan Reverse-Z [1..0]
+float albLinearizeDepth(float depth, mat4 projMat) {
+    return abs(projMat[3][2] / max(depth + projMat[2][2], 1.0e-5));
+}
+
+vec3 albProjectViewToScreen(vec3 viewPos, mat4 projMat) {
+    vec4 clip = projMat * vec4(viewPos, 1.0);
+    float invW = 1.0 / max(abs(clip.w), 1.0e-5);
+    vec3 ndc = clip.xyz * invW;
+    // Vulkan NDC Y points downward; Z is [0..1] Reverse-Z (1.0 = near, 0.0 = far)
+    return vec3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+}
+
+// Vulkan Reverse-Z depth [1.0 = near, 0.0 = far]: occluder has LARGER depth than marched ray.
+bool albIsDepthOccluded(float sampledDepth, float rayDepth, float bias, float maxThickness) {
+    float diff = sampledDepth - rayDepth;
+    return (diff > bias) && (diff < maxThickness);
+}
+
+#endif

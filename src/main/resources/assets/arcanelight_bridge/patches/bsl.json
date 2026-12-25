@@ -1,0 +1,114 @@
+{
+  "packFamily": "bsl",
+  "displayName": "BSL Shaders v8/v10 (Forward PBR + 3D Voxel Shadows + Water/Glass Reflections)",
+  "uploadStage": "AFTER_SKY",
+  "supportsTerrain": true,
+  "supportsVolumetric": true,
+  "supportsContactShadows": true,
+  "detectFiles": [
+    "shaders/lib/lighting/forwardLighting.glsl",
+    "shaders/program/composite.glsl"
+  ],
+  "propertiesStages": ["gbuffers", "composite"],
+  "includesToCopy": [
+    "alb_binding_gl.glsl",
+    "alb_eval_pbr.glsl",
+    "alb_volumetric.glsl"
+  ],
+  "rules": [
+    {
+      "id": "bsl_forward_include",
+      "description": "Include Arcane Light Bridge OpenGL binding and Forward PBR + 3D Voxel Shadow evaluator in BSL forwardLighting.glsl",
+      "targetFiles": [
+        "shaders/lib/lighting/forwardLighting.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BSL_FORWARD_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+GetLighting\\s*\\(", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_BSL_FORWARD_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "bsl_forward_save_albedo",
+      "description": "Capture linear unlit albedo BEFORE BSL applies scene/block/night lighting attenuation",
+      "targetFiles": [
+        "shaders/lib/lighting/forwardLighting.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BSL_SAVE_ALBEDO_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*albedo\\s*\\*=\\s*max\\s*\\(\\s*sceneLighting", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_START", "pattern": "(?m)^\\s*void\\s+GetLighting\\s*\\(", "position": "AFTER" }
+      ],
+      "snippet": "    // ALB_BSL_SAVE_ALBEDO_V1\n    vec3 albUnlitAlbedo = max(albedo, vec3(0.03));\n"
+    },
+    {
+      "id": "bsl_forward_pbr_inject",
+      "description": "Inject Voxel-shadowed Linear HDR Point + Capsule PBR lighting inside BSL GetLighting() after night desaturation",
+      "targetFiles": [
+        "shaders/lib/lighting/forwardLighting.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BSL_FORWARD_PBR_V1",
+      "anchors": [
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+GetLighting\\s*\\(", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*albedo\\s*\\*=\\s*vanillaDiffuse", "position": "AFTER" }
+      ],
+      "snippet": "    // ALB_BSL_FORWARD_PBR_V1\n    {\n        vec3 albWorldN = normalize(mat3(gbufferModelViewInverse) * normal);\n        albedo += albEvaluateForwardPbr(worldPos, albWorldN, albUnlitAlbedo, 0.42, vec3(0.04), 0.0) * 0.78;\n    }\n"
+    },
+    {
+      "id": "bsl_water_reflection",
+      "description": "Inject crisp wave-distorted colored spell mirror reflections onto BSL Water & Glass in gbuffers_water.glsl",
+      "targetFiles": [
+        "shaders/program/gbuffers_water.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BSL_WATER_REFLECT_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*albedo\\.rgb\\s*=\\s*mix\\s*\\(\\s*albedo\\.rgb\\s*,\\s*reflection\\.rgb\\s*,\\s*fresnel\\s*\\)\\s*;", "position": "BEFORE" }
+      ],
+      "snippet": "\t\t\t// ALB_BSL_WATER_REFLECT_V1\n\t\t\t{\n\t\t\t\tvec3 albWaterN = normalize(mat3(gbufferModelViewInverse) * newNormal);\n\t\t\t\tfloat albWaterRough = 0.08;\n\t\t\t\tif (water > 0.5) albWaterRough = 0.04;\n\t\t\t\treflection.rgb += albEvaluateMirrorReflection(worldPos, albWaterN, albWaterRough, 1.0) * 1.05;\n\t\t\t}\n"
+    },
+    {
+      "id": "bsl_composite_volumetric_include",
+      "description": "Include Arcane Light Bridge Voxel-occluded volumetric scattering in BSL composite.glsl (FSH)",
+      "targetFiles": [
+        "shaders/program/composite.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BSL_VOL_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_BSL_VOL_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_volumetric.glsl\"\n"
+    },
+    {
+      "id": "bsl_composite_volumetric_inject",
+      "description": "Inject Voxel-occluded Linear HDR volumetric beam & orb scattering before BSL reflectionColor & Bloom",
+      "targetFiles": [
+        "shaders/program/composite.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BSL_VOL_INJECT_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*vec3\\s+reflectionColor\\s*=\\s*pow\\s*\\(\\s*color\\.rgb", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\s*=\\s*color\\s*;", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "\t// ALB_BSL_VOL_INJECT_V1\n\t{\n\t\tfloat albDepth = albSampleDepth(depthtex0, texCoord);\n\t\tvec4 albClip = vec4(texCoord * 2.0 - 1.0, min(albDepth, 0.9999) * 2.0 - 1.0, 1.0);\n\t\tvec4 albViewH = gbufferProjectionInverse * albClip;\n\t\tvec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n\t\tfloat albSceneDist = 220.0;\n\t\tif (albDepth < 0.9999) albSceneDist = length(albView);\n\t\tvec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albView));\n\t\tcolor.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, texCoord) * 0.70;\n\t}\n"
+    }
+  ]
+}

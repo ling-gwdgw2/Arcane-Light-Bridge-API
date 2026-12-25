@@ -1,0 +1,129 @@
+{
+  "packFamily": "photon",
+  "displayName": "Photon Shader v1 (Deferred PBR + 3D Voxel & Contact Shadows + Water/Glass Reflections)",
+  "uploadStage": "AFTER_SKY",
+  "supportsTerrain": true,
+  "supportsVolumetric": true,
+  "supportsContactShadows": true,
+  "detectFiles": [
+    "shaders/program/d4_deferred_shading.fsh",
+    "shaders/program/c1_blend_layers.fsh"
+  ],
+  "propertiesStages": ["gbuffers", "deferred", "composite"],
+  "includesToCopy": [
+    "alb_binding_gl.glsl",
+    "alb_eval_pbr.glsl",
+    "alb_volumetric.glsl"
+  ],
+  "rules": [
+    {
+      "id": "photon_deferred_include",
+      "description": "Include Arcane Light Bridge OpenGL binding and Deferred PBR + 3D Voxel/Contact Shadow evaluator in Photon d4_deferred_shading.fsh",
+      "targetFiles": [
+        "shaders/program/d4_deferred_shading.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_PHOTON_DEFERRED_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_PHOTON_DEFERRED_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "photon_deferred_pbr_inject",
+      "description": "Inject Linear HDR Deferred PBR, 3D Voxel Shadows, and 5m Stable Contact Shadows inside Photon d4_deferred_shading.fsh (using opaque depthtex1 since depthtex0 is 3D atmosphere LUT)",
+      "targetFiles": [
+        "shaders/program/d4_deferred_shading.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_PHOTON_DEFERRED_PBR_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^#if\\s+defined\\s+ENVIRONMENT_REFLECTIONS\\s*\\|\\|\\s*defined\\s+SKY_REFLECTIONS", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Specular\\s+reflections", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "        // ALB_PHOTON_DEFERRED_PBR_V1\n        {\n            vec3 albViewN = normalize(mat3(gbufferModelView) * flat_normal);\n            float albRough = clamp(material.roughness, 0.04, 0.96);\n            float albMetal = float(material.is_metal);\n            vec3 albLit = albEvaluateDeferredPbrGeo(\n                position_scene, position_view, normal, flat_normal, albViewN,\n                max(material.albedo, vec3(0.03)), albRough, material.f0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / taau_render_scale\n            );\n            fragment_color += albLit * 0.85;\n        }\n"
+    },
+    {
+      "id": "photon_translucent_include",
+      "description": "Include Arcane Light Bridge binding and Forward PBR/Mirror Reflection evaluator in Photon gbuffers_all_translucent.fsh",
+      "targetFiles": [
+        "shaders/program/gbuffers_all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_PHOTON_TRANS_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_PHOTON_TRANS_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "photon_translucent_diffuse_inject",
+      "description": "Inject Voxel-shadowed Linear HDR spell lighting into Photon translucent terrain, glass, ice, and water",
+      "targetFiles": [
+        "shaders/program/gbuffers_all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_PHOTON_TRANS_DIFF_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Specular\\s+highlight", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^#if\\s+\\(defined\\s+WORLD_OVERWORLD\\s*\\|\\|\\s*defined\\s+WORLD_END\\)\\s*&&\\s*!defined\\s+NO_NORMAL", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_PHOTON_TRANS_DIFF_V1\n    {\n        float albTransRough = clamp(material.roughness, 0.04, 0.96);\n        float albTransMetal = float(material.is_metal);\n        fragment_color.rgb += albEvaluateForwardPbr(\n            position_scene, normal, max(material.albedo, vec3(0.04)),\n            albTransRough, material.f0, albTransMetal\n        ) * fragment_color.a * 0.85;\n    }\n"
+    },
+    {
+      "id": "photon_translucent_reflection_inject",
+      "description": "Inject crisp wave-distorted colored spell mirror reflections onto Photon Water & Glass",
+      "targetFiles": [
+        "shaders/program/gbuffers_all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_PHOTON_TRANS_REFL_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Blending", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^#if\\s+defined\\s+PROGRAM_GBUFFERS_WATER", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_PHOTON_TRANS_REFL_V1\n    if (is_water || material.ssr_multiplier > eps) {\n        float albF = pow(clamp(1.0 - NoV, 0.0, 1.0), 5.0);\n        float albFresnel = clamp(mix(max(material.f0.x, 0.04), 1.0, albF), 0.18, 1.0);\n        float albReflMult = max(material.ssr_multiplier, float(is_water));\n        fragment_color.rgb += albEvaluateMirrorReflection(\n            position_scene, normal, max(material.roughness, 0.03), albFresnel\n        ) * albReflMult * 0.90;\n    }\n"
+    },
+    {
+      "id": "photon_composite_volumetric_include",
+      "description": "Include Arcane Light Bridge Voxel-occluded volumetric scattering in Photon c1_blend_layers.fsh",
+      "targetFiles": [
+        "shaders/program/c1_blend_layers.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_PHOTON_VOL_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_PHOTON_VOL_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_volumetric.glsl\"\n"
+    },
+    {
+      "id": "photon_composite_volumetric_inject",
+      "description": "Inject Voxel-occluded Linear HDR volumetric beam & orb scattering at the end of Photon c1_blend_layers.fsh before TAA & Bloom",
+      "targetFiles": [
+        "shaders/program/c1_blend_layers.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_PHOTON_VOL_INJECT_V1",
+      "anchors": [
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_PHOTON_VOL_INJECT_V1\n    {\n        float albSceneDist = 220.0;\n        if (!is_sky) albSceneDist = view_distance;\n        fragment_color += albEvaluateVolumetricScatterUv(direction_world, albSceneDist, 1.0, uv) * 0.85;\n    }\n"
+    }
+  ]
+}

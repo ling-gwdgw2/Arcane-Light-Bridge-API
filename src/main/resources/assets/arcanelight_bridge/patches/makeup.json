@@ -1,0 +1,130 @@
+{
+  "packFamily": "makeup",
+  "displayName": "MakeUp - Ultra Fast v9 (Forward PBR + 3D Voxel Shadows + Water/Glass Reflections)",
+  "uploadStage": "AFTER_SKY",
+  "supportsTerrain": true,
+  "supportsVolumetric": true,
+  "supportsContactShadows": true,
+  "detectFiles": [
+    "shaders/common/solid_blocks_fragment.glsl",
+    "shaders/common/composite_fragment.glsl"
+  ],
+  "propertiesStages": ["gbuffers", "composite"],
+  "includesToCopy": [
+    "alb_binding_gl.glsl",
+    "alb_eval_pbr.glsl",
+    "alb_volumetric.glsl"
+  ],
+  "rules": [
+    {
+      "id": "makeup_solid_include",
+      "description": "Include Arcane Light Bridge OpenGL binding and Forward PBR + 3D Voxel Shadow evaluator in MakeUp solid_blocks_fragment.glsl",
+      "targetFiles": [
+        "shaders/common/solid_blocks_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_MAKEUP_SOLID_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_MAKEUP_SOLID_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "makeup_solid_save_albedo",
+      "description": "Capture unlit block/entity albedo BEFORE MakeUp multiplies realLight",
+      "targetFiles": [
+        "shaders/common/solid_blocks_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_MAKEUP_SAVE_ALBEDO_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*#if\\s+defined\\s+GBUFFER_BEACONBEAM", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*blockColor\\.rgb\\s*\\*=\\s*mix\\s*\\(\\s*realLight", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_MAKEUP_SAVE_ALBEDO_V1\n    vec3 albUnlitAlbedo = max(blockColor.rgb, vec3(0.03));\n"
+    },
+    {
+      "id": "makeup_solid_pbr_inject",
+      "description": "Inject Voxel-shadowed HDR Point + Capsule PBR inside MakeUp solid_blocks_fragment.glsl (unconditional position + geometric dFdx/dFdy normal)",
+      "targetFiles": [
+        "shaders/common/solid_blocks_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_MAKEUP_SOLID_PBR_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*blockColor\\.rgb\\s*\\*=\\s*mix\\s*\\(\\s*vec3\\s*\\(\\s*1\\.0\\s*,\\s*1\\.0\\s*,\\s*1\\.0\\s*\\)\\s*,\\s*vec3\\s*\\(\\s*NV_COLOR_R", "position": "AFTER" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*blockColor\\.rgb\\s*\\*=\\s*mix\\s*\\(\\s*realLight", "position": "AFTER" }
+      ],
+      "snippet": "        // ALB_MAKEUP_SOLID_PBR_V1\n        {\n            vec3 albScreen = vec3(gl_FragCoord.xy * vec2(pixelSizeX, pixelSizeY), gl_FragCoord.z);\n            vec4 albViewH = gbufferProjectionInverse * vec4(albScreen * 2.0 - 1.0, 1.0);\n            vec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n            vec3 albPlayerPos = (gbufferModelViewInverse * vec4(albView, 1.0)).xyz;\n            vec3 albRawN = cross(dFdx(albPlayerPos), dFdy(albPlayerPos));\n            float albNLen = length(albRawN);\n            vec3 albWorldN = vec3(0.0, 1.0, 0.0);\n            if (albNLen > 1.0e-6) {\n                albWorldN = albRawN / albNLen;\n                if (dot(albWorldN, -albPlayerPos) < 0.0) albWorldN = -albWorldN;\n            }\n            blockColor.rgb += albEvaluateForwardPbr(albPlayerPos, albWorldN, albUnlitAlbedo, 0.45, vec3(0.04), 0.0) * 0.75;\n        }\n"
+    },
+    {
+      "id": "makeup_water_include",
+      "description": "Include Arcane Light Bridge binding and PBR/Mirror Reflection evaluator in MakeUp water_blocks_fragment.glsl with conditional gbufferModelViewInverse guard",
+      "targetFiles": [
+        "shaders/common/water_blocks_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_MAKEUP_WATER_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_MAKEUP_WATER_INCLUDE_V1\n#if !(defined CLOUD_REFLECTION && (V_CLOUDS != 0 && !defined UNKNOWN_DIM) && !defined NETHER)\nuniform mat4 gbufferModelViewInverse;\n#endif\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "makeup_water_reflection",
+      "description": "Inject Voxel-shadowed translucent lighting and wave-distorted mirror reflections onto MakeUp Water & Glass",
+      "targetFiles": [
+        "shaders/common/water_blocks_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_MAKEUP_WATER_REFL_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*#include\\s+\"/src/finalcolor\\.glsl\"", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_MAKEUP_WATER_REFL_V1\n    {\n        vec3 albWaterPos = worldposition.xyz - cameraPosition;\n        vec3 albWaterN = normalize(mat3(gbufferModelViewInverse) * surfaceNormal);\n        blockColor.rgb += albEvaluateForwardPbr(albWaterPos, albWaterN, max(blockColor.rgb, vec3(0.04)), 0.14, vec3(0.06), 0.0) * 0.55;\n        if (blockType > 1.5) {\n            float albWaterRough = 0.08;\n            if (blockType > 2.5) albWaterRough = 0.04;\n            blockColor.rgb += albEvaluateMirrorReflection(albWaterPos, albWaterN, albWaterRough, max(fresnel, 0.22)) * 0.85;\n        }\n    }\n"
+    },
+    {
+      "id": "makeup_composite_volumetric_include",
+      "description": "Include Arcane Light Bridge Voxel-occluded volumetric scattering in MakeUp composite_fragment.glsl with conditional inverse-matrix guards",
+      "targetFiles": [
+        "shaders/common/composite_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_MAKEUP_VOL_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_MAKEUP_VOL_INCLUDE_V1\n#if !((VOL_LIGHT == 1 && !defined NETHER) || (VOL_LIGHT == 2 && defined SHADOW_CASTING && !defined NETHER))\nuniform mat4 gbufferProjectionInverse;\nuniform mat4 gbufferModelViewInverse;\n#endif\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_volumetric.glsl\"\n"
+    },
+    {
+      "id": "makeup_composite_volumetric_inject",
+      "description": "Inject Voxel-occluded HDR volumetric beam & orb scattering in MakeUp composite_fragment.glsl right before Bloom extraction",
+      "targetFiles": [
+        "shaders/common/composite_fragment.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_MAKEUP_VOL_INJECT_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*#ifdef\\s+BLOOM\\s*\\r?\\n\\s*//\\s*Bloom\\s+source", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*float\\s+bloom_luma\\s*=", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_MAKEUP_VOL_INJECT_V1\n    {\n        vec4 albClip = vec4(texcoord * 2.0 - 1.0, min(d, 0.9999) * 2.0 - 1.0, 1.0);\n        vec4 albViewH = gbufferProjectionInverse * albClip;\n        vec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n        float albSceneDist = 220.0;\n        if (d < 0.9999) albSceneDist = length(albView);\n        vec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albView));\n        blockColor.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, texcoord) * 0.65;\n    }\n"
+    }
+  ]
+}

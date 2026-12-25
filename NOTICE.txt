@@ -1,0 +1,28 @@
+================================================================================
+Arcane Light Bridge (NeoForge 1.21.1 & Forge 1.20.1)
+Copyright (c) 2026 Aling7788565. All Rights Reserved.
+================================================================================
+
+1. CLEAN-ROOM & ZERO SHADER PACK REDISTRIBUTION STATEMENT
+---------------------------------------------------------
+Arcane Light Bridge is an original clean-room client lighting bridge and local
+anchor-based shader patcher authored by Aling7788565.
+
+- ZERO third-party shader pack code (Complementary Shaders, Bliss Shaders,
+  Chocapic13, BSL, or any other pack) is bundled or redistributed in this mod.
+- Users download unmodified official shader packs directly from their respective
+  authors. The local patcher writes a separate `<PackName> + ArcaneLightBridge`
+  directory locally without modifying original `.zip` archives.
+- All bundled GLSL includes (`alb_binding_gl.glsl`, `alb_binding_vk.glsl`,
+  `alb_eval_pbr.glsl`, `alb_volumetric.glsl`) and Java source code are original
+  clean-room implementations.
+
+2. ECOSYSTEM ACKNOWLEDGMENTS
+----------------------------
+- Iris Shaders & Oculus (Shader pipeline runtime)
+- Complementary Shaders by EminGT (Supported local patch target; download separately)
+- Bliss Shaders by X0nk (Supported local patch target; download separately)
+- Zoltraak: Cinematic Edition by Aling7788565 (Optional soft-depend light provider)
+- NeoForge Team & Minecraft Forge
+- Minecraft (c) Mojang AB / Microsoft Corporation
+================================================================================

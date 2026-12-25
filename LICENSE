@@ -1,0 +1,10 @@
+Copyright (c) 2026 Aling7788565. All Rights Reserved.
+
+Arcane Light Bridge (arcanelight_bridge) is source-available under All Rights Reserved.
+- General Players & Modpacks: Free to use and include unmodified official compiled JARs in public or private modpacks.
+- Third-Party Mod Integration: Third-party mods MAY depend on and invoke the public API package
+  (com.frierenflight.arcanelight.api.*) to register PointLightDesc / CapsuleLightDesc providers.
+- Code Redistribution Restriction: Copying, cloning, decompiling for reuse, modifying, or redistributing
+  this mod's code or standalone compiled JARs without prior written permission is prohibited.
+- Shader Pack License Respect: This mod does NOT contain or redistribute any third-party shader pack code.
+  All shader pack patching runs locally on the user's machine against shader packs supplied by the user.

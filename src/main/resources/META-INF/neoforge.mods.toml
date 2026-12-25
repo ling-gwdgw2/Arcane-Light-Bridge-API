@@ -1,0 +1,33 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="arcanelight_bridge"
+version="${mod_version}"
+displayName="Arcane Light Bridge"
+authors="Aling7788565"
+description='''
+Graphics-API-agnostic dynamic Point & Capsule Light Bridge and local Shader Pack Patcher for Iris/Oculus (Bliss Shaders & Complementary r5), with first-party soft-depend support for Zoltraak: Cinematic Edition and an open API for third-party mods.
+'''
+
+[[dependencies.arcanelight_bridge]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.arcanelight_bridge]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.arcanelight_bridge]]
+modId="zoltraak_cinematic"
+type="optional"
+versionRange="[2.0.3,)"
+ordering="AFTER"
+side="CLIENT"

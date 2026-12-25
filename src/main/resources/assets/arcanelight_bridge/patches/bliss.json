@@ -1,0 +1,130 @@
+{
+  "packFamily": "bliss",
+  "displayName": "Bliss Shaders v2 (Deferred PBR + 3D Voxel Shadows + Water/Glass Reflections)",
+  "uploadStage": "AFTER_SKY",
+  "supportsTerrain": true,
+  "supportsVolumetric": true,
+  "supportsContactShadows": true,
+  "detectFiles": [
+    "shaders/dimensions/composite1.fsh",
+    "shaders/dimensions/composite3.fsh",
+    "shaders/world0/composite1.fsh"
+  ],
+  "propertiesStages": ["gbuffers", "composite"],
+  "includesToCopy": [
+    "alb_binding_gl.glsl",
+    "alb_eval_pbr.glsl",
+    "alb_volumetric.glsl"
+  ],
+  "rules": [
+    {
+      "id": "bliss_deferred_includes",
+      "description": "Include Arcane Light Bridge OpenGL binding and Deferred PBR + 3D Voxel Shadow evaluator in Bliss shared composite1.fsh",
+      "targetFiles": [
+        "shaders/dimensions/composite1.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BLISS_DEFERRED_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_BLISS_DEFERRED_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "bliss_deferred_pbr_inject",
+      "description": "Inject Linear HDR Point + Capsule LabPBR lighting, 3D Voxel Shadows, and Linear-Z Contact Shadows inside Bliss composite1.fsh",
+      "targetFiles": [
+        "shaders/dimensions/composite1.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BLISS_DEFERRED_PBR_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\.rgb\\s*=\\s*\\(Indirect_lighting\\s*\\+\\s*Direct_lighting\\)\\s*\\*\\s*albedo\\s*;", "position": "AFTER" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\.rgb\\s*=\\s*\\(Indirect_lighting", "position": "AFTER" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "        // ALB_BLISS_DEFERRED_PBR_V1\n        {\n            vec3 albGeoWorldN = normal;\n            if (dot(FlatNormals, FlatNormals) > 1.0e-5) {\n                albGeoWorldN = normalize(mat3(gbufferModelViewInverse) * FlatNormals);\n            }\n            vec3 albViewN = normalize(mat3(gbufferModelView) * albGeoWorldN);\n            float albRough = clamp(1.0 - SpecularTex.r, 0.05, 0.96);\n            float albMetal = step(0.90, SpecularTex.g);\n            vec3 albF0 = mix(vec3(max(0.04, SpecularTex.g)), albedo, albMetal);\n            vec3 albLit = albEvaluateDeferredPbrGeo(\n                feetPlayerPos, viewPos, normal, albGeoWorldN, albViewN,\n                max(albedo, vec3(0.03)), albRough, albF0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / RENDER_SCALE\n            );\n            gl_FragData[0].rgb += albLit;\n        }\n"
+    },
+    {
+      "id": "bliss_translucent_includes",
+      "description": "Include Arcane Light Bridge binding and PBR/Reflection evaluator in Bliss all_translucent.fsh (Water & Glass across all 3 dimensions)",
+      "targetFiles": [
+        "shaders/dimensions/all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BLISS_TRANS_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_BLISS_TRANS_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "bliss_translucent_diffuse_inject",
+      "description": "Inject Voxel-shadowed Linear HDR spell lighting into Bliss translucent FinalColor (stained glass, ice, water)",
+      "targetFiles": [
+        "shaders/dimensions/all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BLISS_TRANS_DIFF_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*vec3\\s+FinalColor\\s*=\\s*\\(Indirect_lighting\\s*\\+\\s*Direct_lighting\\)\\s*\\*\\s*Albedo\\s*;", "position": "AFTER" }
+      ],
+      "snippet": "    // ALB_BLISS_TRANS_DIFF_V1\n    {\n        vec3 albTransWN = normalize(mat3(gbufferModelViewInverse) * normal);\n        FinalColor += albEvaluateForwardPbr(feetPlayerPos, albTransWN, max(Albedo, vec3(0.04)), 0.14, vec3(0.06), 0.0);\n    }\n"
+    },
+    {
+      "id": "bliss_translucent_reflection_inject",
+      "description": "Inject crisp wave-distorted colored mirror reflections of spell lights onto Bliss Water & Glass",
+      "targetFiles": [
+        "shaders/dimensions/all_translucent.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_BLISS_TRANS_REFL_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*Reflections_Final\\s*\\+=\\s*SunReflection\\s*;", "position": "AFTER" }
+      ],
+      "snippet": "            // ALB_BLISS_TRANS_REFL_V1\n            {\n                vec3 albReflWN = normalize(mat3(gbufferModelViewInverse) * normal);\n                Reflections_Final += albEvaluateMirrorReflection(feetPlayerPos, albReflWN, max(roughness, 0.03), max(fresnel, 0.22)) * Metals;\n            }\n"
+    },
+    {
+      "id": "bliss_composite_volumetric_includes",
+      "description": "Include Arcane Light Bridge OpenGL binding and Voxel-occluded Volumetric evaluator in Bliss composite3.fsh",
+      "targetFiles": [
+        "shaders/dimensions/composite3.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BLISS_VOL_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_BLISS_VOL_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_volumetric.glsl\"\n"
+    },
+    {
+      "id": "bliss_composite_volumetric_inject",
+      "description": "Inject Voxel-occluded Linear HDR volumetric beam & orb scattering into Bliss composite3.fsh",
+      "targetFiles": [
+        "shaders/dimensions/composite3.fsh"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_BLISS_VOLUMETRIC_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*color\\s*\\+=\\s*vl\\.rgb\\s*;", "position": "AFTER" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[1\\]\\.rgb\\s*=\\s*clamp\\(color\\.rgb", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_BLISS_VOLUMETRIC_V1\n    {\n        vec2 albVUv = gl_FragCoord.xy * texelSize;\n        float albVDepth = albSampleDepth(depthtex0, albVUv);\n        vec4 albVClip = vec4(albVUv * 2.0 - 1.0, min(albVDepth, 0.9999) * 2.0 - 1.0, 1.0);\n        vec4 albVViewH = gbufferProjectionInverse * albVClip;\n        vec3 albVView = albVViewH.xyz / max(abs(albVViewH.w), 1.0e-5);\n        float albSceneDist = 220.0;\n        if (albVDepth < 0.9999) albSceneDist = length(albVView);\n        vec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albVView));\n        color.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, albVUv);\n    }\n"
+    }
+  ]
+}

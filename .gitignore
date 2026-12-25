@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+build/
+*.jar
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+scratch/
+*.log
+libs/
+libs_forge/
+tools/remapper/

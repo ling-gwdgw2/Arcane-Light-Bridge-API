@@ -1,0 +1,99 @@
+{
+  "packFamily": "solas",
+  "displayName": "Solas Shader v3 (Forward PBR + 3D Voxel Shadows + Water/Glass Reflections)",
+  "uploadStage": "AFTER_SKY",
+  "supportsTerrain": true,
+  "supportsVolumetric": true,
+  "supportsContactShadows": true,
+  "detectFiles": [
+    "shaders/lib/lighting/gbuffersLighting.glsl",
+    "shaders/programs/composite1.glsl"
+  ],
+  "propertiesStages": ["gbuffers", "composite"],
+  "includesToCopy": [
+    "alb_binding_gl.glsl",
+    "alb_eval_pbr.glsl",
+    "alb_volumetric.glsl"
+  ],
+  "rules": [
+    {
+      "id": "solas_forward_include",
+      "description": "Include Arcane Light Bridge OpenGL binding and Forward PBR + 3D Voxel Shadow evaluator in Solas gbuffersLighting.glsl",
+      "targetFiles": [
+        "shaders/lib/lighting/gbuffersLighting.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_SOLAS_FORWARD_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+gbuffersLighting\\s*\\(", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_SOLAS_FORWARD_INCLUDE_V1\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_eval_pbr.glsl\"\n"
+    },
+    {
+      "id": "solas_forward_pbr_inject",
+      "description": "Inject Voxel-shadowed Linear HDR Forward PBR into Solas finalColor BEFORE gamma 2.2 re-encoding (Voxy-safe using ToWorld worldNormal)",
+      "targetFiles": [
+        "shaders/lib/lighting/gbuffersLighting.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": false,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_SOLAS_FORWARD_PBR_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*albedo\\.rgb\\s*=\\s*pow\\s*\\(\\s*max\\s*\\(\\s*finalColor", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*vec3\\s+finalColor\\s*=\\s*diffuseAlbedo", "position": "AFTER" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+gbuffersLighting\\s*\\(", "position": "BEFORE" }
+      ],
+      "snippet": "    // ALB_SOLAS_FORWARD_PBR_V1\n    {\n        float albRough = clamp(1.0 - smoothness, 0.04, 0.96);\n        vec3 albF0 = mix(vec3(max(0.04, f0)), albedo.rgb, metalness);\n        finalColor += albEvaluateForwardPbr(worldPos, worldNormal, max(albedo.rgb, vec3(0.03)), albRough, albF0, metalness) * 0.80;\n    }\n"
+    },
+    {
+      "id": "solas_water_reflection",
+      "description": "Inject wave-distorted Linear HDR colored spell reflections onto Solas Water & Glass in programs/gbuffers_water.glsl",
+      "targetFiles": [
+        "shaders/programs/gbuffers_water.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_SOLAS_WATER_REFLECT_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*getReflection\\s*\\(\\s*albedo\\s*,", "position": "AFTER" }
+      ],
+      "snippet": "\t\t// ALB_SOLAS_WATER_REFLECT_V1\n\t\t{\n\t\t\tvec3 albWaterN = normalize(ToWorld(newNormal * 100000000.0));\n\t\t\tfloat albWaterRough = 0.08;\n\t\t\tif (water > 0.5) albWaterRough = 0.04;\n\t\t\tvec3 albRefl = albEvaluateMirrorReflection(worldPos, albWaterN, albWaterRough, max(fresnel, 0.22)) * 0.95;\n\t\t\tvec3 albLin = pow(max(albedo.rgb, vec3(0.0)), vec3(2.2)) + albRefl;\n\t\t\talbedo.rgb = pow(max(albLin, vec3(0.0)), vec3(1.0 / 2.2));\n\t\t}\n"
+    },
+    {
+      "id": "solas_composite_volumetric_include",
+      "description": "Include Arcane Light Bridge Voxel-occluded volumetric scattering in Solas programs/composite1.glsl (FSH) with fallback uniform guards",
+      "targetFiles": [
+        "shaders/programs/composite1.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": true,
+      "guardMarker": "ALB_SOLAS_VOL_INCLUDE_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "// ALB_SOLAS_VOL_INCLUDE_V1\n#if !defined VL && !defined LPV_FOG && !defined NETHER_SMOKE\nuniform sampler2D depthtex0;\nuniform mat4 gbufferProjectionInverse;\nuniform mat4 gbufferModelViewInverse;\n#endif\n#include \"/lib/arcanelight/alb_binding_gl.glsl\"\n#include \"/lib/arcanelight/alb_volumetric.glsl\"\n"
+    },
+    {
+      "id": "solas_composite_volumetric_inject",
+      "description": "Inject Voxel-occluded Linear HDR volumetric beam & orb scattering in Solas composite1.glsl before Bloom",
+      "targetFiles": [
+        "shaders/programs/composite1.glsl"
+      ],
+      "matchMode": "FIRST_MATCHING_FILE",
+      "optional": true,
+      "checkSamplerBudget": false,
+      "guardMarker": "ALB_SOLAS_VOL_INJECT_V1",
+      "anchors": [
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\.rgb\\s*=\\s*color\\s*;", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\s*=", "position": "BEFORE" },
+        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+      ],
+      "snippet": "\t// ALB_SOLAS_VOL_INJECT_V1\n\t{\n\t\tfloat albDepth = albSampleDepth(depthtex0, texCoord);\n\t\tvec4 albClip = vec4(texCoord * 2.0 - 1.0, min(albDepth, 0.9999) * 2.0 - 1.0, 1.0);\n\t\tvec4 albViewH = gbufferProjectionInverse * albClip;\n\t\tvec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n\t\tfloat albSceneDist = 220.0;\n\t\tif (albDepth < 0.9999) albSceneDist = length(albView);\n\t\tvec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albView));\n\t\tcolor += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, texCoord) * 0.75;\n\t}\n"
+    }
+  ]
+}
