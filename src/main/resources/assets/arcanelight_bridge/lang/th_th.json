@@ -30,9 +30,11 @@
   "gui.arcanelight_bridge.probe.started": "[Arcane Light Bridge] เปิดแสงทดสอบในฉากจริง 8 วินาที — ดูแสงเวท, เงา Voxel ขอบนุ่ม, แสงสะท้อนน้ำ และหมอก!",
   "gui.arcanelight_bridge.probe.passed": "[Arcane Light Bridge] ทดสอบฉากจริงผ่าน (%d เฟรม, ส่ง Point+Beam สำเร็จ, Voxel %s)",
   "gui.arcanelight_bridge.probe.inactive": "[Arcane Light Bridge] ทดสอบฉากจริงเสร็จสิ้น — Bridge สแตนด์บายอยู่ (เลือก Shader Pack ที่รองรับเพื่อเปิดใช้งาน)",
+  "gui.arcanelight_bridge.probe.need_world": "เข้าสู่โลกก่อนจึงจะทดสอบฉากแสงสดได้",
   "gui.arcanelight_bridge.no_packs": "ไม่พบ Shader Pack ต้นฉบับที่รองรับ (Bliss, Complementary, BSL, Photon, Solas, MakeUp) ในโฟลเดอร์ shaderpacks/",
   "gui.arcanelight_bridge.pack.patched": "[แพตช์แล้ว]",
   "gui.arcanelight_bridge.pack.ready": "[พร้อม]",
+  "gui.arcanelight_bridge.status.scanning": "กำลังสแกนโฟลเดอร์ shaderpacks/...",
   "gui.arcanelight_bridge.status.patching": "กำลังแพตช์ %s...",
   "gui.arcanelight_bridge.result.success": "แพตช์ '%s' -> '%s' สำเร็จ (%d จุด) ไปเลือกใช้งานในเมนู Shader Packs ได้เลย!",
   "gui.arcanelight_bridge.result.poc_ok": "สร้าง PoC pack '%s' สำเร็จ ไปเลือกใน Iris/Oculus เพื่อทดสอบ RGBA32F และ F3+T ได้เลย!",
@@ -41,7 +43,7 @@
   "gui.arcanelight_bridge.opt.max_points": "จำกัด Point Lights สูงสุด: %d",
   "gui.arcanelight_bridge.opt.max_capsules": "จำกัด Capsule Lights สูงสุด: %d",
   "gui.arcanelight_bridge.opt.max_shadows": "จำกัดแสงที่สร้างเงาสูงสุด: %d",
-  "gui.arcanelight_bridge.opt.shadow_steps": "ความละเอียด Contact Shadow: %d",
+  "gui.arcanelight_bridge.opt.shadow_steps": "ความละเอียดเงา (0 = ปิด): %d",
   "gui.arcanelight_bridge.opt.max_volumetric": "จำกัดแสงหมอก Volumetric สูงสุด: %d",
   "gui.arcanelight_bridge.opt.volumetric_scale": "ความเข้มหมอกแสง Volumetric: %d%%",
   "gui.arcanelight_bridge.opt.specular_scale": "ความเงาสะท้อน PBR Specular: %d%%",
@@ -53,6 +55,7 @@
   "gui.arcanelight_bridge.opt.macro_voxel_skip": "ข้ามอากาศ 4x4x4 DDA: %s",
   "gui.arcanelight_bridge.opt.auto_patch": "แพตช์และเปิดใช้อัตโนมัติ: %s",
   "gui.arcanelight_bridge.opt.auto_banner": "แสดงสรุป 4 ระบบอัตโนมัติ: %s",
+  "gui.arcanelight_bridge.opt.auto_test_probe": "ทดสอบแสงอัตโนมัติ (แพตช์แรก): %s",
   "gui.arcanelight_bridge.on": "เปิด",
   "gui.arcanelight_bridge.off": "ปิด"
 }

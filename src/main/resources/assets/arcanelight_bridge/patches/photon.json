@@ -46,7 +46,7 @@
         { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Specular\\s+reflections", "position": "BEFORE" },
         { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
       ],
-      "snippet": "        // ALB_PHOTON_DEFERRED_PBR_V1\n        {\n            vec3 albViewN = normalize(mat3(gbufferModelView) * flat_normal);\n            float albRough = clamp(material.roughness, 0.04, 0.96);\n            float albMetal = float(material.is_metal);\n            vec3 albLit = albEvaluateDeferredPbrGeo(\n                position_scene, position_view, normal, flat_normal, albViewN,\n                max(material.albedo, vec3(0.03)), albRough, material.f0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / taau_render_scale\n            );\n            fragment_color += albLit * 0.85;\n        }\n"
+      "snippet": "        // ALB_PHOTON_DEFERRED_PBR_V1\n        {\n            vec3 albViewN = normalize(mat3(gbufferModelView) * flat_normal);\n            float albRough = clamp(material.roughness, 0.04, 0.96);\n            float albMetal = float(material.is_metal);\n            vec3 albLit = albEvaluateDeferredPbrGeoScaled(\n                position_scene, position_view, normal, flat_normal, albViewN,\n                max(material.albedo, vec3(0.03)), albRough, material.f0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / taau_render_scale, vec2(taau_render_scale)\n            );\n            fragment_color += albLit * 0.85;\n        }\n"
     },
     {
       "id": "photon_translucent_include",
@@ -71,13 +71,14 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "photon_translucent_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_PHOTON_TRANS_DIFF_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Specular\\s+highlight", "position": "BEFORE" },
         { "type": "REGEX", "pattern": "(?m)^#if\\s+\\(defined\\s+WORLD_OVERWORLD\\s*\\|\\|\\s*defined\\s+WORLD_END\\)\\s*&&\\s*!defined\\s+NO_NORMAL", "position": "BEFORE" }
       ],
-      "snippet": "    // ALB_PHOTON_TRANS_DIFF_V1\n    {\n        float albTransRough = clamp(material.roughness, 0.04, 0.96);\n        float albTransMetal = float(material.is_metal);\n        fragment_color.rgb += albEvaluateForwardPbr(\n            position_scene, normal, max(material.albedo, vec3(0.04)),\n            albTransRough, material.f0, albTransMetal\n        ) * fragment_color.a * 0.85;\n    }\n"
+      "snippet": "    // ALB_PHOTON_TRANS_DIFF_V1\n    {\n        float albTransRough = clamp(material.roughness, 0.04, 0.96);\n        float albTransMetal = float(material.is_metal);\n        vec2 albTransUv = clamp((gl_FragCoord.xy * view_pixel_size) / taau_render_scale, vec2(0.0), vec2(0.9999));\n        fragment_color.rgb += albEvaluateForwardPbrUv(\n            position_scene, normal, max(material.albedo, vec3(0.04)),\n            albTransRough, material.f0, albTransMetal, albTransUv\n        ) * fragment_color.a * 0.85;\n    }\n"
     },
     {
       "id": "photon_translucent_reflection_inject",
@@ -87,13 +88,14 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "photon_translucent_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_PHOTON_TRANS_REFL_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Blending", "position": "BEFORE" },
         { "type": "REGEX", "pattern": "(?m)^#if\\s+defined\\s+PROGRAM_GBUFFERS_WATER", "position": "BEFORE" }
       ],
-      "snippet": "    // ALB_PHOTON_TRANS_REFL_V1\n    if (is_water || material.ssr_multiplier > eps) {\n        float albF = pow(clamp(1.0 - NoV, 0.0, 1.0), 5.0);\n        float albFresnel = clamp(mix(max(material.f0.x, 0.04), 1.0, albF), 0.18, 1.0);\n        float albReflMult = max(material.ssr_multiplier, float(is_water));\n        fragment_color.rgb += albEvaluateMirrorReflection(\n            position_scene, normal, max(material.roughness, 0.03), albFresnel\n        ) * albReflMult * 0.90;\n    }\n"
+      "snippet": "    // ALB_PHOTON_TRANS_REFL_V1\n    if (is_water || material.ssr_multiplier > eps) {\n        float albOmv = clamp(1.0 - NoV, 0.0, 1.0);\n        float albOmv2 = albOmv * albOmv;\n        float albF = albOmv2 * albOmv2 * albOmv;\n        float albFresnel = clamp(mix(max(material.f0.x, 0.04), 1.0, albF), 0.18, 1.0);\n        float albReflMult = max(material.ssr_multiplier, float(is_water));\n        fragment_color.rgb += albEvaluateMirrorReflection(\n            position_scene, normal, max(material.roughness, 0.03), albFresnel\n        ) * albReflMult * 0.90;\n    }\n"
     },
     {
       "id": "photon_composite_volumetric_include",
@@ -118,6 +120,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "photon_composite_volumetric_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_PHOTON_VOL_INJECT_V1",
       "anchors": [

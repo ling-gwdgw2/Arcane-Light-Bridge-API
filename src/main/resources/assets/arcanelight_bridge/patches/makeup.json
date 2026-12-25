@@ -4,7 +4,7 @@
   "uploadStage": "AFTER_SKY",
   "supportsTerrain": true,
   "supportsVolumetric": true,
-  "supportsContactShadows": true,
+  "supportsContactShadows": false,
   "detectFiles": [
     "shaders/common/solid_blocks_fragment.glsl",
     "shaders/common/composite_fragment.glsl"
@@ -61,7 +61,7 @@
         { "type": "REGEX", "pattern": "(?m)^\\s*blockColor\\.rgb\\s*\\*=\\s*mix\\s*\\(\\s*vec3\\s*\\(\\s*1\\.0\\s*,\\s*1\\.0\\s*,\\s*1\\.0\\s*\\)\\s*,\\s*vec3\\s*\\(\\s*NV_COLOR_R", "position": "AFTER" },
         { "type": "REGEX", "pattern": "(?m)^\\s*blockColor\\.rgb\\s*\\*=\\s*mix\\s*\\(\\s*realLight", "position": "AFTER" }
       ],
-      "snippet": "        // ALB_MAKEUP_SOLID_PBR_V1\n        {\n            vec3 albScreen = vec3(gl_FragCoord.xy * vec2(pixelSizeX, pixelSizeY), gl_FragCoord.z);\n            vec4 albViewH = gbufferProjectionInverse * vec4(albScreen * 2.0 - 1.0, 1.0);\n            vec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n            vec3 albPlayerPos = (gbufferModelViewInverse * vec4(albView, 1.0)).xyz;\n            vec3 albRawN = cross(dFdx(albPlayerPos), dFdy(albPlayerPos));\n            float albNLen = length(albRawN);\n            vec3 albWorldN = vec3(0.0, 1.0, 0.0);\n            if (albNLen > 1.0e-6) {\n                albWorldN = albRawN / albNLen;\n                if (dot(albWorldN, -albPlayerPos) < 0.0) albWorldN = -albWorldN;\n            }\n            blockColor.rgb += albEvaluateForwardPbr(albPlayerPos, albWorldN, albUnlitAlbedo, 0.45, vec3(0.04), 0.0) * 0.75;\n        }\n"
+      "snippet": "        // ALB_MAKEUP_SOLID_PBR_V1\n        #if !defined GBUFFER_HAND && !defined GBUFFER_HAND_WATER && !defined GBUFFER_WEATHER\n        {\n            vec3 albScreen = vec3(gl_FragCoord.xy * vec2(pixelSizeX, pixelSizeY), gl_FragCoord.z);\n            vec4 albViewH = gbufferProjectionInverse * vec4(albScreen * 2.0 - 1.0, 1.0);\n            vec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n            vec3 albPlayerPos = (gbufferModelViewInverse * vec4(albView, 1.0)).xyz;\n            vec3 albRawN = cross(dFdx(albPlayerPos), dFdy(albPlayerPos));\n            float albNLen = length(albRawN);\n            vec3 albWorldN = vec3(0.0, 1.0, 0.0);\n            if (albNLen > 1.0e-6) {\n                albWorldN = albRawN / albNLen;\n                if (dot(albWorldN, -albPlayerPos) < 0.0) albWorldN = -albWorldN;\n            }\n            blockColor.rgb += albEvaluateForwardPbr(albPlayerPos, albWorldN, albUnlitAlbedo, 0.45, vec3(0.04), 0.0) * 0.75;\n        }\n        #endif\n"
     },
     {
       "id": "makeup_water_include",
@@ -86,13 +86,14 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "makeup_water_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_MAKEUP_WATER_REFL_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*#include\\s+\"/src/finalcolor\\.glsl\"", "position": "BEFORE" },
         { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
       ],
-      "snippet": "    // ALB_MAKEUP_WATER_REFL_V1\n    {\n        vec3 albWaterPos = worldposition.xyz - cameraPosition;\n        vec3 albWaterN = normalize(mat3(gbufferModelViewInverse) * surfaceNormal);\n        blockColor.rgb += albEvaluateForwardPbr(albWaterPos, albWaterN, max(blockColor.rgb, vec3(0.04)), 0.14, vec3(0.06), 0.0) * 0.55;\n        if (blockType > 1.5) {\n            float albWaterRough = 0.08;\n            if (blockType > 2.5) albWaterRough = 0.04;\n            blockColor.rgb += albEvaluateMirrorReflection(albWaterPos, albWaterN, albWaterRough, max(fresnel, 0.22)) * 0.85;\n        }\n    }\n"
+      "snippet": "    // ALB_MAKEUP_WATER_REFL_V1\n    {\n        vec3 albWaterPos = (gbufferModelViewInverse * vec4(fragposition, 1.0)).xyz;\n        vec3 albWaterN = normalize(mat3(gbufferModelViewInverse) * surfaceNormal);\n        blockColor.rgb += albEvaluateForwardPbr(albWaterPos, albWaterN, max(blockColor.rgb, vec3(0.04)), 0.14, vec3(0.06), 0.0) * 0.55;\n        if (blockType > 1.5) {\n            float albWaterRough = 0.08;\n            if (blockType > 2.5) albWaterRough = 0.04;\n            blockColor.rgb += albEvaluateMirrorReflection(albWaterPos, albWaterN, albWaterRough, max(fresnel, 0.22)) * 0.85;\n        }\n    }\n"
     },
     {
       "id": "makeup_composite_volumetric_include",
@@ -117,12 +118,13 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "makeup_composite_volumetric_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_MAKEUP_VOL_INJECT_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*#ifdef\\s+BLOOM\\s*\\r?\\n\\s*//\\s*Bloom\\s+source", "position": "BEFORE" },
-        { "type": "REGEX", "pattern": "(?m)^\\s*float\\s+bloom_luma\\s*=", "position": "BEFORE" },
-        { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
+        { "type": "REGEX", "pattern": "(?m)^\\s*#ifdef\\s+BLOOM\\s*\\r?\\n\\s*float\\s+bloom_luma\\s*=", "position": "BEFORE" },
+        { "type": "REGEX", "pattern": "(?m)^\\s*//\\s*Dentro\\s+de\\s+la\\s+nieve", "position": "BEFORE" }
       ],
       "snippet": "    // ALB_MAKEUP_VOL_INJECT_V1\n    {\n        vec4 albClip = vec4(texcoord * 2.0 - 1.0, min(d, 0.9999) * 2.0 - 1.0, 1.0);\n        vec4 albViewH = gbufferProjectionInverse * albClip;\n        vec3 albView = albViewH.xyz / max(abs(albViewH.w), 1.0e-5);\n        float albSceneDist = 220.0;\n        if (d < 0.9999) albSceneDist = length(albView);\n        vec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albView));\n        blockColor.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, texcoord) * 0.65;\n    }\n"
     }

@@ -6,9 +6,10 @@ license="All Rights Reserved"
 modId="arcanelight_bridge"
 version="${mod_version}"
 displayName="Arcane Light Bridge"
+displayTest="IGNORE_ALL_VERSION"
 authors="Aling7788565"
 description='''
-Graphics-API-agnostic dynamic Point & Capsule Light Bridge and local Shader Pack Patcher for Iris/Oculus (Bliss Shaders & Complementary r5), with first-party soft-depend support for Zoltraak: Cinematic Edition and an open API for third-party mods.
+Graphics-API-agnostic dynamic Point & Capsule Light Bridge and local Shader Pack Patcher for Iris/Oculus (Bliss, Complementary r5, BSL, Photon, Solas, MakeUp - Ultra Fast), with first-party soft-depend support for Zoltraak: Cinematic Edition and an open API for third-party mods.
 '''
 
 [[dependencies.arcanelight_bridge]]

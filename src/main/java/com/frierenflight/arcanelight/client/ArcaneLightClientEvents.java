@@ -46,6 +46,7 @@ public final class ArcaneLightClientEvents {
     }
 
     private static void onClientSetup(FMLClientSetupEvent event) {
+        // Idempotent: also retries GL texture registration if TextureManager was unavailable earlier
         event.enqueueWork(ArcaneLightClientRuntime::initClient);
     }
 

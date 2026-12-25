@@ -30,9 +30,11 @@
   "gui.arcanelight_bridge.probe.started": "[Arcane Light Bridge] Live Test Scene active for 8s — check lighting, soft shadows, water & fog!",
   "gui.arcanelight_bridge.probe.passed": "[Arcane Light Bridge] Live Test Scene OK (%d frames, Point+Beam packed, Voxel %s).",
   "gui.arcanelight_bridge.probe.inactive": "[Arcane Light Bridge] Live Test Scene finished — bridge is on standby (select a patched shader pack).",
+  "gui.arcanelight_bridge.probe.need_world": "Enter a world first to run the Live Test Scene Probe.",
   "gui.arcanelight_bridge.no_packs": "No unmodified supported shader packs (Bliss, Complementary, BSL, Photon, Solas, MakeUp) found in shaderpacks/.",
   "gui.arcanelight_bridge.pack.patched": "[Patched]",
   "gui.arcanelight_bridge.pack.ready": "[Ready]",
+  "gui.arcanelight_bridge.status.scanning": "Scanning shaderpacks/...",
   "gui.arcanelight_bridge.status.patching": "Patching %s...",
   "gui.arcanelight_bridge.result.success": "Patched '%s' -> '%s' (%d rules applied). Select it in Shader Packs!",
   "gui.arcanelight_bridge.result.poc_ok": "Created PoC pack '%s'. Select it in Iris/Oculus to verify live RGBA32F binding & F3+T!",
@@ -41,7 +43,7 @@
   "gui.arcanelight_bridge.opt.max_points": "Max Active Point Lights: %d",
   "gui.arcanelight_bridge.opt.max_capsules": "Max Active Capsule Lights: %d",
   "gui.arcanelight_bridge.opt.max_shadows": "Max Shadow Casters: %d",
-  "gui.arcanelight_bridge.opt.shadow_steps": "Contact Shadow Steps: %d",
+  "gui.arcanelight_bridge.opt.shadow_steps": "Shadow Quality Steps (0 = Off): %d",
   "gui.arcanelight_bridge.opt.max_volumetric": "Max Volumetric Lights: %d",
   "gui.arcanelight_bridge.opt.volumetric_scale": "Volumetric Fog Scale: %d%%",
   "gui.arcanelight_bridge.opt.specular_scale": "PBR Specular Scale: %d%%",
@@ -53,6 +55,7 @@
   "gui.arcanelight_bridge.opt.macro_voxel_skip": "Macro Voxel Skip: %s",
   "gui.arcanelight_bridge.opt.auto_patch": "Auto-Patch & Switch: %s",
   "gui.arcanelight_bridge.opt.auto_banner": "Auto-Status Banner: %s",
+  "gui.arcanelight_bridge.opt.auto_test_probe": "Auto Test Probe (1st Patch): %s",
   "gui.arcanelight_bridge.on": "ON",
   "gui.arcanelight_bridge.off": "OFF"
 }

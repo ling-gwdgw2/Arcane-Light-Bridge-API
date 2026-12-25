@@ -229,7 +229,7 @@ public record CapsuleLightDesc(
    - Do **not** dim your light's `intensity` inversely with camera distance (`1 / camDist`)—otherwise walking backward from a beam will visibly dim its reflection on a lake or nearby cliff! Use `priorityScore` for camera-distance ranking, and keep `intensity` constant within `0..78%` of your cull distance (`worldDistanceFade`).
 3. **Respect `castShadow` & `priorityScore` Budgets (3-Tier Shadow Policy)**:
    - Set `castShadow = true` for major lights (bosses, primary beams, large explosions, sky pillars) and `castShadow = false` for minor spam projectiles (rapid barrage bolts, small sparks).
-   - Under ABI v1.2, Tier-1 primary shadow casters receive full 36-step `64×64×64` Voxel DDA + 5m temporally-stable Contact Shadows, Tier-2 nearby secondary lights (`< 28m`, top `8` points / `4` capsules) receive 26-step Voxel DDA with smooth far fade, and Tier-3 distant/fill lights cost 0 DDA steps.
+   - Under ABI v1.3, Tier-1 primary shadow casters receive full 48-step `64×64×64` 2-level 4×4×4 Macro-Skip Voxel DDA + adaptive soft penumbra + 5m temporally-stable Contact Shadows, Tier-2 nearby secondary lights (`< 28m`, top `8` points / `4` capsules) receive 38-step Voxel DDA with smooth far fade, and Tier-3 distant/fill lights cost 0 DDA steps.
    - Typical `priorityScore` heuristic: `(intensity * importanceWeight) / Math.max(4.0, distToCamera)`.
 4. **Pre-Sync Non-Entity Lights Before `AFTER_SKY`**:
    - Both Bliss v2 and Complementary r5 upload at `RenderLevelStageEvent.Stage.AFTER_SKY` (before `gbuffers_terrain`, `gbuffers_water`, and `BlockEntityRenderer` run).
@@ -258,7 +258,7 @@ Shader pack authors (Photon, Solas, Rethinking Voxels, Kappa, BSL, custom packs)
    ```json
    {
      "bridgeVersion": "1.0.0",
-     "abiVersion": "1.2",
+     "abiVersion": "1.3",
      "packFamily": "your_pack_name",
      "uploadStage": "AFTER_SKY",
      "textureSyntax": "CUSTOM_TEXTURE",
@@ -270,9 +270,9 @@ Shader pack authors (Photon, Solas, Rethinking Voxels, Kappa, BSL, custom packs)
    - Use `"uploadStage": "AFTER_SKY"` if any `gbuffers_*` pass (Forward terrain, water, glass, entities, or hand) reads `albLightTex` or `albVoxelTex`.
    - Use `"uploadStage": "AFTER_BLOCK_ENTITIES"` only if **all** consumers run in `deferred*` / `composite*` passes.
 
-3. **Include or Implement the 4,096-byte ABI (`ALB v1.2`)**:
+3. **Include or Implement the 4,096-byte ABI (`ALB v1.3`)**:
    - Read Header 0 at texel `0` (`magic == 1001.0`, `ptCount = h0.y`, `capCount = h0.z`, `globalStrength = h0.w`), Header 1 at texel `1`, Points at `2..97` (stride 2), Capsules at `98..193` (stride 3), Voxel Meta 0 at `194`, Toroidal Origin & Feature Flags at `195`, `8×6` Screen-Tile Bitmasks at `196..243`, Global Bounding Sphere at `244`, Viewport & Shadow Tier Meta at `245`, and Top-4 Point Volumetric Weights at `246`.
-   - `albVoxelTex` is a `256 × 128` `GL_R8` (`32 KB`) atlas packing 8 vertical Y-layers per byte across `4 × 2` tiles (`64 × 64 × 64` Toroidal grid).
+   - `albVoxelTex` is a `256 × 130` `GL_R8` atlas packing 8 vertical Y-layers per byte across `4 × 2` tiles (`64 × 64 × 64` Toroidal grid) in rows `0..127` plus `4×4×4` macro-occupancy rows `128..129`.
    - Watch out for **Double-Fresnel** on water/glass passes: if your water shader already blends `mix(color.rgb, reflection.rgb, fresnel)`, pass `fresnelStrength = 1.0` when adding mirror specular into `reflection.rgb`.
    - For **GLSL `#version 120`** packs, avoid bitwise `&`/`>>`, `texelFetch`, `texture()`, `textureSize()`, and integer `clamp`/`min` (see `alb_binding_gl.glsl` for the exact `#if __VERSION__ >= 130` pattern).
 

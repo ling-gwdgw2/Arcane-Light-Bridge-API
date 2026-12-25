@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Aling7788565. All Rights Reserved.
 package com.frierenflight.arcanelight.compat;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -11,7 +13,7 @@ import java.util.function.BooleanSupplier;
  * {@link ShaderPipelineBridge}.
  *
  * <p>Requires zero compile-time Iris/Oculus dependencies and zero internal Mixins. Isolates public
- * {@code IrisApi} v0 queries from internal reflection, and gracefully falls back to a 20-tick
+ * {@code IrisApi} v0 queries from internal reflection, and gracefully falls back to an explicit
  * reload-epoch counter if internal pipeline-identity methods change in future Iris versions.
  */
 public final class IrisOculusBridge {
@@ -104,7 +106,6 @@ public final class IrisOculusBridge {
         private Method getPipelineManagerMethod;
         private Method getPipelineNullableMethod;
         private Method reloadMethod;
-        private int tickCounter = 0;
         private int fallbackEpoch = 1;
 
         IrisOculusReflectionBridge() {
@@ -235,8 +236,12 @@ public final class IrisOculusBridge {
             if (getIrisConfigMethod == null || reloadMethod == null) {
                 return false;
             }
+            String prevPackName = getConfiguredShaderPackName();
+            boolean prevShadersEnabled = areShadersEnabledInConfig();
+            Object cfg = null;
+            boolean configMutated = false;
             try {
-                Object cfg = getIrisConfigMethod.invoke(null);
+                cfg = getIrisConfigMethod.invoke(null);
                 if (cfg == null) {
                     return false;
                 }
@@ -258,12 +263,28 @@ public final class IrisOculusBridge {
                     setShadersEnabledMethod.invoke(cfg, Boolean.TRUE);
                 }
                 saveConfigMethod.invoke(cfg);
+                configMutated = true;
+
                 reloadMethod.invoke(null);
                 fallbackEpoch++;
                 return true;
             } catch (Throwable t) {
+                if (configMutated && cfg != null) {
+                    try {
+                        setShaderPackNameMethod.invoke(cfg, prevPackName != null ? prevPackName : "");
+                        if (setShadersEnabledMethod != null) {
+                            setShadersEnabledMethod.invoke(cfg, prevShadersEnabled);
+                        }
+                        saveConfigMethod.invoke(cfg);
+                    } catch (Throwable restoreErr) {
+                        Throwable rc = unwrapCause(restoreErr);
+                        System.err.println("[ArcaneLightBridge] Failed restoring previous Iris/Oculus config after reload error: "
+                                + rc.getClass().getSimpleName() + ": " + rc.getMessage());
+                    }
+                }
+                Throwable cause = unwrapCause(t);
                 System.err.println("[ArcaneLightBridge] Failed switching Iris/Oculus shader pack to '"
-                        + packName + "': " + t.getMessage());
+                        + packName + "': " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
                 return false;
             }
         }
@@ -306,11 +327,16 @@ public final class IrisOculusBridge {
 
         @Override
         public void onClientTick() {
-            tickCounter++;
-            // Slow fallback epoch bump every 20 ticks (1s) ONLY used when internal getPipelineManager is unavailable
-            if ((tickCounter % 20) == 0 && getPipelineManagerMethod == null) {
-                fallbackEpoch++;
+            // fallbackEpoch is bumped explicitly on reloadShaderPack() / selectAndReloadShaderPack()
+            // to avoid periodic disk/ZIP re-reads in ActivePackDetector when getPipelineManager is unavailable.
+        }
+
+        private static Throwable unwrapCause(Throwable t) {
+            Throwable cur = t;
+            while (cur instanceof InvocationTargetException ite && ite.getCause() != null) {
+                cur = ite.getCause();
             }
+            return cur;
         }
 
         private void resolveCoreMethods() {
@@ -335,9 +361,24 @@ public final class IrisOculusBridge {
                     Class<?> api = Class.forName(clsName);
                     Method getInstance = api.getMethod("getInstance");
                     Method m = api.getMethod(methodName);
+                    AtomicReference<Object> cachedInstance = new AtomicReference<>();
+                    try {
+                        Object initial = getInstance.invoke(null);
+                        if (initial != null) {
+                            cachedInstance.set(initial);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     return () -> {
                         try {
-                            return Boolean.TRUE.equals(m.invoke(getInstance.invoke(null)));
+                            Object inst = cachedInstance.get();
+                            if (inst == null) {
+                                inst = getInstance.invoke(null);
+                                if (inst != null) {
+                                    cachedInstance.compareAndSet(null, inst);
+                                }
+                            }
+                            return inst != null && Boolean.TRUE.equals(m.invoke(inst));
                         } catch (Throwable ignored) {
                             return false;
                         }

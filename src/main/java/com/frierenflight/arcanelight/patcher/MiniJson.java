@@ -12,12 +12,16 @@ import java.util.Map;
  */
 final class MiniJson {
 
+    private static final int MAX_DEPTH = 128;
+
     private final String src;
     private int pos;
+    private int depth;
 
     private MiniJson(String src) {
         this.src = src;
         this.pos = 0;
+        this.depth = 0;
     }
 
     static Object parse(String json) {
@@ -110,47 +114,61 @@ final class MiniJson {
     }
 
     private Map<String, Object> parseObj() {
-        expect('{');
-        Map<String, Object> map = new LinkedHashMap<>();
-        skipWs();
-        if (peek('}')) {
-            pos++;
-            return map;
+        if (++depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("JSON nesting exceeds maximum depth of " + MAX_DEPTH);
         }
-        while (true) {
+        try {
+            expect('{');
+            Map<String, Object> map = new LinkedHashMap<>();
             skipWs();
-            String key = parseStr();
-            skipWs();
-            expect(':');
-            Object val = parseValue();
-            map.put(key, val);
-            skipWs();
-            if (peek(',')) {
+            if (peek('}')) {
                 pos++;
-            } else {
-                expect('}');
                 return map;
             }
+            while (true) {
+                skipWs();
+                String key = parseStr();
+                skipWs();
+                expect(':');
+                Object val = parseValue();
+                map.put(key, val);
+                skipWs();
+                if (peek(',')) {
+                    pos++;
+                } else {
+                    expect('}');
+                    return map;
+                }
+            }
+        } finally {
+            depth--;
         }
     }
 
     private List<Object> parseArr() {
-        expect('[');
-        List<Object> list = new ArrayList<>();
-        skipWs();
-        if (peek(']')) {
-            pos++;
-            return list;
+        if (++depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("JSON nesting exceeds maximum depth of " + MAX_DEPTH);
         }
-        while (true) {
-            list.add(parseValue());
+        try {
+            expect('[');
+            List<Object> list = new ArrayList<>();
             skipWs();
-            if (peek(',')) {
+            if (peek(']')) {
                 pos++;
-            } else {
-                expect(']');
                 return list;
             }
+            while (true) {
+                list.add(parseValue());
+                skipWs();
+                if (peek(',')) {
+                    pos++;
+                } else {
+                    expect(']');
+                    return list;
+                }
+            }
+        } finally {
+            depth--;
         }
     }
 
@@ -193,24 +211,76 @@ final class MiniJson {
         throw new IllegalArgumentException("Unterminated JSON string");
     }
 
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
     private Number parseNumber() {
         int start = pos;
-        if (peek('-')) pos++;
-        while (pos < src.length() && Character.isDigit(src.charAt(pos))) pos++;
+        if (peek('-')) {
+            pos++;
+        }
+        if (pos >= src.length() || !isAsciiDigit(src.charAt(pos))) {
+            throw new IllegalArgumentException("Invalid JSON number at offset " + start);
+        }
+        if (src.charAt(pos) == '0') {
+            pos++;
+            if (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                throw new IllegalArgumentException("Leading zero not allowed in JSON number at offset " + start);
+            }
+        } else {
+            while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                pos++;
+            }
+        }
         boolean isFloat = false;
         if (pos < src.length() && src.charAt(pos) == '.') {
             isFloat = true;
             pos++;
-            while (pos < src.length() && Character.isDigit(src.charAt(pos))) pos++;
+            int fracStart = pos;
+            while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                pos++;
+            }
+            if (pos == fracStart) {
+                throw new IllegalArgumentException("Expected fractional digits in JSON number at offset " + start);
+            }
         }
         if (pos < src.length() && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
             isFloat = true;
             pos++;
-            if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) pos++;
-            while (pos < src.length() && Character.isDigit(src.charAt(pos))) pos++;
+            if (pos < src.length() && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) {
+                pos++;
+            }
+            int expStart = pos;
+            while (pos < src.length() && isAsciiDigit(src.charAt(pos))) {
+                pos++;
+            }
+            if (pos == expStart) {
+                throw new IllegalArgumentException("Expected exponent digits in JSON number at offset " + start);
+            }
         }
         String num = src.substring(start, pos);
-        return isFloat ? Double.parseDouble(num) : Long.parseLong(num);
+        try {
+            if (isFloat) {
+                double d = Double.parseDouble(num);
+                if (!Double.isFinite(d)) {
+                    throw new IllegalArgumentException("JSON number out of finite double range at offset " + start);
+                }
+                return d;
+            }
+            return Long.parseLong(num);
+        } catch (NumberFormatException ex) {
+            if (!isFloat) {
+                try {
+                    double d = Double.parseDouble(num);
+                    if (Double.isFinite(d)) {
+                        return d;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            throw new IllegalArgumentException("Invalid JSON number '" + num + "' at offset " + start, ex);
+        }
     }
 
     private Object parseLiteral(String expected, Object value) {

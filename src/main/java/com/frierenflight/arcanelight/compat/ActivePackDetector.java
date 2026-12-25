@@ -3,13 +3,11 @@ package com.frierenflight.arcanelight.compat;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
 import com.frierenflight.arcanelight.patcher.PatchManifest;
+import com.frierenflight.arcanelight.patcher.ShaderPackDetector;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Strictly cached detector determining whether the currently loaded Iris/Oculus shader pack
@@ -80,24 +78,11 @@ public final class ActivePackDetector {
         if (shaderpacksDir == null || !Files.isDirectory(shaderpacksDir)) {
             return null;
         }
-        Path candidate = shaderpacksDir.resolve(packName).normalize();
-        if (!candidate.startsWith(shaderpacksDir.normalize())) {
+        Path root = shaderpacksDir.toAbsolutePath().normalize();
+        Path candidate = root.resolve(packName).normalize();
+        if (!candidate.startsWith(root)) {
             return null;
         }
-        if (Files.isDirectory(candidate)) {
-            return PatchManifest.readFromDirectory(candidate);
-        }
-        if (Files.isRegularFile(candidate) && packName.toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
-            try (ZipFile zip = new ZipFile(candidate.toFile())) {
-                ZipEntry ze = zip.getEntry(PatchManifest.FILE_NAME);
-                if (ze != null && !ze.isDirectory()) {
-                    try (var in = zip.getInputStream(ze)) {
-                        return PatchManifest.fromJson(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
+        return ShaderPackDetector.readManifestFromPack(candidate);
     }
 }

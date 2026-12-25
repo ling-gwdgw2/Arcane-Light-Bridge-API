@@ -66,7 +66,7 @@ float albVolumetricVoxelVisV13(
     int mCacheKey = -1;
     float mCacheByte = 0.0;
 
-    for (int s = 0; s < 25; s++) {
+    for (int s = 0; s < 37; s++) {
         if (tCur >= maxT) {
             return 1.0;
         }
@@ -75,104 +75,102 @@ float albVolumetricVoxelVisV13(
         }
 
         bool jumpedMacro = false;
-        if (s > 0) {
-            int tx = origModX + vx;
-            if (tx >= 64) tx -= 64;
-            int ty = origModY + vy;
-            if (ty >= 64) ty -= 64;
-            int tz = origModZ + vz;
-            if (tz >= 64) tz -= 64;
+        int tx = origModX + vx;
+        if (tx >= 64) tx -= 64;
+        int ty = origModY + vy;
+        if (ty >= 64) ty -= 64;
+        int tz = origModZ + vz;
+        if (tz >= 64) tz -= 64;
 
-            if (useMacro) {
-                int mx = tx / 4;
-                int my = ty / 4;
-                int mz = tz / 4;
-                int mSlabY = my / 8;
-                int mBitY = my - mSlabY * 8;
-                int mKey = mSlabY * 256 + mz * 16 + mx;
-                if (mKey != mCacheKey) {
-                    mCacheKey = mKey;
-                    mCacheByte = albFetchMacroSlabByte(mx, mSlabY, mz);
-                }
-                if (!albTestByteBit(mCacheByte, mBitY)) {
-                    int lx = tx - mx * 4;
-                    int ly = ty - my * 4;
-                    int lz = tz - mz * 4;
-                    int remX = lx;
-                    if (stepX > 0) remX = 3 - lx;
-                    int remY = ly;
-                    if (stepY > 0) remY = 3 - ly;
-                    int remZ = lz;
-                    if (stepZ > 0) remZ = 3 - lz;
-
-                    float exitTX = tMaxX + float(remX) * invX;
-                    float exitTY = tMaxY + float(remY) * invY;
-                    float exitTZ = tMaxZ + float(remZ) * invZ;
-
-                    float tExit = exitTZ;
-                    int winAxis = 2;
-                    if (exitTX < exitTY) {
-                        if (exitTX < exitTZ) {
-                            tExit = exitTX;
-                            winAxis = 0;
-                        }
-                    } else {
-                        if (exitTY < exitTZ) {
-                            tExit = exitTY;
-                            winAxis = 1;
-                        }
-                    }
-                    if (tExit >= maxT) {
-                        return 1.0;
-                    }
-
-                    float tLim = tExit - 1.0e-5;
-                    if (winAxis == 0) {
-                        int nX = remX + 1;
-                        vx += stepX * nX;
-                        tMaxX += float(nX) * invX;
-                    } else if (tMaxX < tLim) {
-                        int nX = int(floor((tLim - tMaxX) / invX)) + 1;
-                        if (nX > remX) nX = remX;
-                        vx += stepX * nX;
-                        tMaxX += float(nX) * invX;
-                    }
-                    if (winAxis == 1) {
-                        int nY = remY + 1;
-                        vy += stepY * nY;
-                        tMaxY += float(nY) * invY;
-                    } else if (tMaxY < tLim) {
-                        int nY = int(floor((tLim - tMaxY) / invY)) + 1;
-                        if (nY > remY) nY = remY;
-                        vy += stepY * nY;
-                        tMaxY += float(nY) * invY;
-                    }
-                    if (winAxis == 2) {
-                        int nZ = remZ + 1;
-                        vz += stepZ * nZ;
-                        tMaxZ += float(nZ) * invZ;
-                    } else if (tMaxZ < tLim) {
-                        int nZ = int(floor((tLim - tMaxZ) / invZ)) + 1;
-                        if (nZ > remZ) nZ = remZ;
-                        vz += stepZ * nZ;
-                        tMaxZ += float(nZ) * invZ;
-                    }
-                    tCur = tExit;
-                    jumpedMacro = true;
-                }
+        if (useMacro) {
+            int mx = tx / 4;
+            int my = ty / 4;
+            int mz = tz / 4;
+            int mSlabY = my / 8;
+            int mBitY = my - mSlabY * 8;
+            int mKey = mSlabY * 256 + mz * 16 + mx;
+            if (mKey != mCacheKey) {
+                mCacheKey = mKey;
+                mCacheByte = albFetchMacroSlabByte(mx, mSlabY, mz);
             }
+            if (!albTestByteBit(mCacheByte, mBitY)) {
+                int lx = tx - mx * 4;
+                int ly = ty - my * 4;
+                int lz = tz - mz * 4;
+                int remX = lx;
+                if (stepX > 0) remX = 3 - lx;
+                int remY = ly;
+                if (stepY > 0) remY = 3 - ly;
+                int remZ = lz;
+                if (stepZ > 0) remZ = 3 - lz;
 
-            if (!jumpedMacro) {
-                int slabY = ty / 8;
-                int bitY = ty - slabY * 8;
-                int key = slabY * 4096 + tz * 64 + tx;
-                if (key != cacheKey) {
-                    cacheKey = key;
-                    cacheByte = albFetchVoxelSlabByte(tx, slabY, tz);
+                float exitTX = tMaxX + float(remX) * invX;
+                float exitTY = tMaxY + float(remY) * invY;
+                float exitTZ = tMaxZ + float(remZ) * invZ;
+
+                float tExit = exitTZ;
+                int winAxis = 2;
+                if (exitTX < exitTY) {
+                    if (exitTX < exitTZ) {
+                        tExit = exitTX;
+                        winAxis = 0;
+                    }
+                } else {
+                    if (exitTY < exitTZ) {
+                        tExit = exitTY;
+                        winAxis = 1;
+                    }
                 }
-                if (albTestByteBit(cacheByte, bitY)) {
-                    return 0.0;
+                if (tExit >= maxT) {
+                    return 1.0;
                 }
+
+                float tLim = tExit - 1.0e-5;
+                if (winAxis == 0) {
+                    int nX = remX + 1;
+                    vx += stepX * nX;
+                    tMaxX += float(nX) * invX;
+                } else if (tMaxX < tLim) {
+                    int nX = int(floor((tLim - tMaxX) / invX)) + 1;
+                    if (nX > remX) nX = remX;
+                    vx += stepX * nX;
+                    tMaxX += float(nX) * invX;
+                }
+                if (winAxis == 1) {
+                    int nY = remY + 1;
+                    vy += stepY * nY;
+                    tMaxY += float(nY) * invY;
+                } else if (tMaxY < tLim) {
+                    int nY = int(floor((tLim - tMaxY) / invY)) + 1;
+                    if (nY > remY) nY = remY;
+                    vy += stepY * nY;
+                    tMaxY += float(nY) * invY;
+                }
+                if (winAxis == 2) {
+                    int nZ = remZ + 1;
+                    vz += stepZ * nZ;
+                    tMaxZ += float(nZ) * invZ;
+                } else if (tMaxZ < tLim) {
+                    int nZ = int(floor((tLim - tMaxZ) / invZ)) + 1;
+                    if (nZ > remZ) nZ = remZ;
+                    vz += stepZ * nZ;
+                    tMaxZ += float(nZ) * invZ;
+                }
+                tCur = tExit;
+                jumpedMacro = true;
+            }
+        }
+
+        if (!jumpedMacro) {
+            int slabY = ty / 8;
+            int bitY = ty - slabY * 8;
+            int key = slabY * 4096 + tz * 64 + tx;
+            if (key != cacheKey) {
+                cacheKey = key;
+                cacheByte = albFetchVoxelSlabByte(tx, slabY, tz);
+            }
+            if (albTestByteBit(cacheByte, bitY)) {
+                return 0.0;
             }
         }
 
@@ -268,7 +266,8 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
     bool macroSkipOn = albHasFeatureFlag(vMeta1.w, 3);
     vec4 ptVolWeights = albFetchVec4(ALB_POINT_VOL_WEIGHTS_OFFSET);
 
-    float maxRayDist = min(max(sceneDist, 0.25), 220.0);
+    // Pull slightly back from the depth surface so s==0 catches 1-block walls without self-occluding lights in front
+    float maxRayDist = min(max(sceneDist - 0.08, 0.15), 220.0);
     vec3 scatter = vec3(0.0);
 
     // 1. Top 4 highest-priority Point Lights granted volumetric budget
@@ -299,7 +298,9 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
             vec4 p1 = albFetchVec4(base + 1);
             float edgeFade = 1.0 - smoothstep(maxR * 0.15, maxR * 0.85, d);
             float haloR = clamp(maxR * 0.20, 1.2, 6.5);
-            float softR = abs(p1.w);
+            float rawSoft = abs(p1.w);
+            if (rawSoft > 48.0) rawSoft -= 64.0;
+            float softR = max(rawSoft, 0.05);
             float glow = exp(-d / haloR) * 0.14 + exp(-(d * d) / max(softR * softR * 4.5 + 0.4, 0.4)) * 0.10;
             float nearFade = smoothstep(0.35, 1.8, s);
             scatter += p1.rgb * (glow * ptVolW * nearFade * edgeFade * vis);
@@ -322,7 +323,9 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
 
             int base = ALB_CAPSULE_OFFSET + j * 3;
             vec4 c2 = albFetchVec4(base + 2);
-            float volW = max(0.0, abs(c2.w) - ALB_SIGN_EPS);
+            float rawVol = abs(c2.w);
+            if (rawVol > 48.0) rawVol -= 64.0;
+            float volW = max(0.0, rawVol - ALB_SIGN_EPS);
             if (volW <= 1.0e-4) continue;
 
             vec4 c0 = albFetchVec4(base);

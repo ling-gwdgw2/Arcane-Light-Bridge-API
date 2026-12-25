@@ -191,6 +191,10 @@ public final class ArcaneLightConfig {
         try { return AUTO_TEST_PROBE_FIRST_PATCH.get(); } catch (Throwable t) { return true; }
     }
 
+    public static void setAutoTestProbeOnFirstPatchEnabled(boolean enabled) {
+        try { AUTO_TEST_PROBE_FIRST_PATCH.set(enabled); } catch (Throwable ignored) {}
+    }
+
     /**
      * Returns a cached {@link LightBufferLayout.PackConfig} with zero steady-state heap allocations,
      * automatically rebuilding only when any config value changes (including external TOML hot-reloads).

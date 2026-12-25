@@ -4,7 +4,7 @@
   "uploadStage": "AFTER_SKY",
   "supportsTerrain": true,
   "supportsVolumetric": true,
-  "supportsContactShadows": true,
+  "supportsContactShadows": false,
   "detectFiles": [
     "shaders/lib/lighting/forwardLighting.glsl",
     "shaders/program/composite.glsl"
@@ -71,6 +71,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "bsl_forward_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_BSL_WATER_REFLECT_V1",
       "anchors": [
@@ -101,6 +102,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "bsl_composite_volumetric_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_BSL_VOL_INJECT_V1",
       "anchors": [

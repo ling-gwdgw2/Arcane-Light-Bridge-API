@@ -13,9 +13,11 @@ import com.frierenflight.arcanelight.patcher.PatchRecipe;
 import com.frierenflight.arcanelight.patcher.PocShaderPackGenerator;
 import com.frierenflight.arcanelight.patcher.ShaderPackDetector;
 import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -25,24 +27,39 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * In-game Arcane Light Bridge Studio GUI (opened/toggled via ']' keybind or Mods -> Config).
- * Features non-blocking async local patching, clipped pack row text with ellipsis (zero overlap),
- * Milestone 0 PoC pack generation, live status diagnostics, and real-time GPU budget sliders.
+ * In-game Arcane Light Bridge Studio GUI (opened/toggled via configured Studio keybind or Mods -> Config).
+ * Features non-blocking async local patching &amp; pack scanning, cross-loader pagination for both tabs,
+ * debounced slider config persistence, Milestone 0 PoC pack generation, and live status diagnostics.
  */
 public final class PatcherScreen extends Screen {
+
+    private static final String STUDIO_KEYBIND_NAME = "key.arcanelight_bridge.open_studio";
+    private static final AtomicBoolean MANUAL_OP_IN_PROGRESS = new AtomicBoolean(false);
 
     private final Screen parent;
     private int activeTab = 0; // 0 = Shader Patcher, 1 = Lighting & Budget
     private int currentPage = 0;
+    private int settingsPage = 0;
     private List<ShaderPackDetector.DetectedPack> detectedPacks = Collections.emptyList();
     private Component feedbackLine = Component.empty();
     private int feedbackColor = 0x55FF88;
-    private boolean busyPatching = false;
     private boolean scannedOnce = false;
+    private boolean scanningPacks = false;
+    private int scanGeneration = 0;
+    private boolean configDirty = false;
+    private boolean lastObservedBusy = false;
+
+    @FunctionalInterface
+    private interface SettingWidgetFactory {
+        AbstractWidget create(int x, int y, int w, int h);
+    }
+
+    private record SettingRow(SettingWidgetFactory left, SettingWidgetFactory right) {}
 
     public PatcherScreen(Screen parent) {
         super(Component.translatable("gui.arcanelight_bridge.title"));
@@ -51,27 +68,84 @@ public final class PatcherScreen extends Screen {
 
     @Override
     public boolean isPauseScreen() {
-        // Avoid triggering a heavy singleplayer world chunk-save freeze every time ']' opens Studio
+        // Avoid triggering a heavy singleplayer world chunk-save freeze every time Studio opens
         return false;
     }
 
     @Override
     protected void init() {
         super.init();
-        if (!scannedOnce) {
+        boolean triggerInitialScan = !scannedOnce;
+        if (triggerInitialScan) {
             scannedOnce = true;
-            rescanPacks();
+            scanningPacks = true;
         }
         rebuildWidgetsForTab();
+        if (triggerInitialScan) {
+            rescanPacksAsync();
+        }
     }
 
-    private void rescanPacks() {
+    @Override
+    public void tick() {
+        super.tick();
+        boolean busyNow = isPatchBusy();
+        if (busyNow != lastObservedBusy) {
+            lastObservedBusy = busyNow;
+            rebuildWidgetsForTab();
+        }
+    }
+
+    private boolean isPatchBusy() {
+        return MANUAL_OP_IN_PROGRESS.get() || AnchorPatchEngine.isPatchInProgress();
+    }
+
+    private void markConfigDirty() {
+        this.configDirty = true;
+    }
+
+    private void flushConfigIfDirty() {
+        if (this.configDirty) {
+            this.configDirty = false;
+            ArcaneLightConfig.saveSafely();
+        }
+    }
+
+    private void rescanPacksAsync() {
+        final int gen = ++this.scanGeneration;
+        this.scanningPacks = true;
+        if (this.minecraft != null && this.minecraft.screen == this) {
+            rebuildWidgetsForTab();
+        }
         Path dir = ArcaneLightClientRuntime.getShaderpacksDirectory();
-        detectedPacks = ShaderPackDetector.scanShaderpacksDir(dir);
+        CompletableFuture.supplyAsync(() -> ShaderPackDetector.scanShaderpacksDir(dir))
+                .whenComplete((packs, err) -> {
+                    Minecraft mc = Minecraft.getInstance();
+                    if (mc == null) return;
+                    mc.execute(() -> {
+                        if (gen != this.scanGeneration) return;
+                        this.scanningPacks = false;
+                        if (err == null && packs != null) {
+                            this.detectedPacks = packs;
+                        }
+                        if (this.minecraft != null && this.minecraft.screen == this) {
+                            rebuildWidgetsForTab();
+                        }
+                    });
+                });
+    }
+
+    private int computeFooterY() {
+        return Math.max(168, this.height - 26);
+    }
+
+    private int computeFeedbackY(int footerY) {
+        return footerY - 14;
     }
 
     private void rebuildWidgetsForTab() {
         this.clearWidgets();
+        this.lastObservedBusy = isPatchBusy();
 
         int centerX = this.width / 2;
         int tabY = 24;
@@ -79,23 +153,30 @@ public final class PatcherScreen extends Screen {
 
         this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.arcanelight_bridge.tab.patcher"),
-                        b -> { activeTab = 0; rebuildWidgetsForTab(); })
+                        b -> {
+                            flushConfigIfDirty();
+                            activeTab = 0;
+                            rebuildWidgetsForTab();
+                        })
                 .bounds(centerX - tabW - 4, tabY, tabW, 20)
                 .build());
 
         this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.arcanelight_bridge.tab.settings"),
-                        b -> { activeTab = 1; rebuildWidgetsForTab(); })
+                        b -> {
+                            activeTab = 1;
+                            rebuildWidgetsForTab();
+                        })
                 .bounds(centerX + 4, tabY, tabW, 20)
                 .build());
 
+        int footerY = computeFooterY();
         if (activeTab == 0) {
-            buildPatcherTab(centerX);
+            buildPatcherTab(centerX, footerY);
         } else {
-            buildSettingsTab(centerX);
+            buildSettingsTab(centerX, footerY);
         }
 
-        int footerY = Math.max(this.height - 26, 190);
         this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.done"),
                         b -> onClose())
@@ -104,7 +185,7 @@ public final class PatcherScreen extends Screen {
     }
 
     private int computeRowLeft(int centerX) {
-        int totalW = Math.min(this.width - 28, 430);
+        int totalW = computeRowWidth();
         return centerX - totalW / 2;
     }
 
@@ -112,8 +193,9 @@ public final class PatcherScreen extends Screen {
         return Math.min(this.width - 28, 430);
     }
 
-    private int computeRowsPerPage() {
-        int listAvailH = Math.max(24, this.height - 166);
+    private int computeRowsPerPage(int footerY) {
+        int feedbackY = computeFeedbackY(footerY);
+        int listAvailH = Math.max(24, (feedbackY - 4) - 120);
         int unpagedMax = Math.max(1, listAvailH / 24);
         if (detectedPacks.size() <= unpagedMax) {
             return unpagedMax;
@@ -126,7 +208,8 @@ public final class PatcherScreen extends Screen {
         return Math.max(1, (detectedPacks.size() + rowsPerPage - 1) / rowsPerPage);
     }
 
-    private void buildPatcherTab(int centerX) {
+    private void buildPatcherTab(int centerX, int footerY) {
+        boolean busy = isPatchBusy();
         int topBtnY = 92;
         int totalW = computeRowWidth();
         int rowLeft = computeRowLeft(centerX);
@@ -136,10 +219,10 @@ public final class PatcherScreen extends Screen {
 
         Button scanBtn = Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.scan"),
-                        b -> { rescanPacks(); rebuildWidgetsForTab(); })
+                        b -> rescanPacksAsync())
                 .bounds(rowLeft, topBtnY, btnW, 20)
                 .build();
-        scanBtn.active = !busyPatching;
+        scanBtn.active = !busy && !scanningPacks;
         this.addRenderableWidget(scanBtn);
 
         String probeKey = ArcaneLightClientRuntime.isLiveTestProbeActive()
@@ -153,11 +236,14 @@ public final class PatcherScreen extends Screen {
                                 rebuildWidgetsForTab();
                             } else if (ArcaneLightClientRuntime.triggerLiveTestProbe()) {
                                 onClose();
+                            } else {
+                                feedbackColor = 0xFFCC66;
+                                feedbackLine = Component.translatable("gui.arcanelight_bridge.probe.need_world");
                             }
                         })
                 .bounds(rowLeft + (btnW + gap), topBtnY, btnW, 20)
                 .build();
-        probeBtn.active = !busyPatching;
+        probeBtn.active = !busy;
         this.addRenderableWidget(probeBtn);
 
         Button pocBtn = Button.builder(
@@ -165,7 +251,7 @@ public final class PatcherScreen extends Screen {
                         b -> handleGeneratePocAsync())
                 .bounds(rowLeft + (btnW + gap) * 2, topBtnY, btnW, 20)
                 .build();
-        pocBtn.active = !busyPatching;
+        pocBtn.active = !busy;
         this.addRenderableWidget(pocBtn);
 
         Button reloadBtn = Button.builder(
@@ -176,13 +262,13 @@ public final class PatcherScreen extends Screen {
                         })
                 .bounds(rowLeft + (btnW + gap) * 3, topBtnY, lastW, 20)
                 .build();
-        reloadBtn.active = !busyPatching;
+        reloadBtn.active = !busy;
         this.addRenderableWidget(reloadBtn);
 
         int rowY = 120;
         int patchBtnW = 86;
         int btnX = rowLeft + totalW - patchBtnW;
-        int rowsPerPage = computeRowsPerPage();
+        int rowsPerPage = computeRowsPerPage(footerY);
         int totalPages = computeTotalPages(rowsPerPage);
         currentPage = Mth.clamp(currentPage, 0, totalPages - 1);
 
@@ -199,7 +285,7 @@ public final class PatcherScreen extends Screen {
                             b -> handlePatchPackAsync(pack))
                     .bounds(btnX, rowY + row * 24, patchBtnW, 20)
                     .build();
-            patchBtn.active = !busyPatching;
+            patchBtn.active = !busy;
             this.addRenderableWidget(patchBtn);
         }
 
@@ -216,7 +302,7 @@ public final class PatcherScreen extends Screen {
                             })
                     .bounds(rowLeft, navY, navBtnW, 20)
                     .build();
-            prevBtn.active = !busyPatching && currentPage > 0;
+            prevBtn.active = !busy && currentPage > 0;
             this.addRenderableWidget(prevBtn);
 
             Button nextBtn = Button.builder(
@@ -229,147 +315,248 @@ public final class PatcherScreen extends Screen {
                             })
                     .bounds(rowLeft + totalW - navBtnW, navY, navBtnW, 20)
                     .build();
-            nextBtn.active = !busyPatching && (currentPage + 1 < totalPages);
+            nextBtn.active = !busy && (currentPage + 1 < totalPages);
             this.addRenderableWidget(nextBtn);
         }
     }
 
-    private void buildSettingsTab(int centerX) {
+    private List<SettingRow> buildSettingsRows() {
+        return List.of(
+                new SettingRow(
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.ENABLED.set(!ArcaneLightConfig.isEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build(),
+                        (x, y, w, h) -> new PercentSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.global_strength",
+                                0.0, 2.0, ArcaneLightConfig.getGlobalStrength(),
+                                v -> { ArcaneLightConfig.GLOBAL_STRENGTH.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        )
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_points",
+                                0, LightBufferLayout.MAX_POINT_LIGHTS_ABI, ArcaneLightConfig.getMaxActivePoints(),
+                                v -> { ArcaneLightConfig.MAX_ACTIVE_POINTS.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> new PercentSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.volumetric_scale",
+                                0.0, 2.0, ArcaneLightConfig.getVolumetricScale(),
+                                v -> { ArcaneLightConfig.VOLUMETRIC_SCALE.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        )
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_capsules",
+                                0, LightBufferLayout.MAX_CAPSULE_LIGHTS_ABI, ArcaneLightConfig.getMaxActiveCapsules(),
+                                v -> { ArcaneLightConfig.MAX_ACTIVE_CAPSULES.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> new PercentSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.specular_scale",
+                                0.0, 2.0, ArcaneLightConfig.getSpecularScale(),
+                                v -> { ArcaneLightConfig.SPECULAR_SCALE.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        )
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_shadows",
+                                0, 16, ArcaneLightConfig.getMaxShadowLights(),
+                                v -> { ArcaneLightConfig.MAX_SHADOW_LIGHTS.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> Button.builder(
+                                        Component.translatable("gui.arcanelight_bridge.opt.texture_syntax", ArcaneLightConfig.getTextureSyntax().name()),
+                                        b -> {
+                                            AnchorPatchEngine.TextureSyntax next =
+                                                    ArcaneLightConfig.getTextureSyntax() == AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE
+                                                            ? AnchorPatchEngine.TextureSyntax.TEXTURE_STAGE
+                                                            : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
+                                            ArcaneLightConfig.TEXTURE_SYNTAX.set(next.name());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(Component.translatable("gui.arcanelight_bridge.opt.texture_syntax", next.name()));
+                                        })
+                                .bounds(x, y, w, h).build()
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.shadow_steps",
+                                0, 16, ArcaneLightConfig.getShadowSteps(),
+                                v -> { ArcaneLightConfig.SHADOW_STEPS.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()),
+                                        b -> {
+                                            ArcaneLightConfig.AUTO_HANDOFF_TERRAIN.set(!ArcaneLightConfig.isAutoHandoffTerrain());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()));
+                                        })
+                                .bounds(x, y, w, h).build()
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_volumetric",
+                                0, 16, ArcaneLightConfig.getMaxVolumetricLights(),
+                                v -> { ArcaneLightConfig.MAX_VOLUMETRIC_LIGHTS.set(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()),
+                                        b -> {
+                                            ArcaneLightConfig.AUTO_HANDOFF_VOLUMETRIC.set(!ArcaneLightConfig.isAutoHandoffVolumetric());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()));
+                                        })
+                                .bounds(x, y, w, h).build()
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.SOFT_VOXEL_SHADOWS.set(!ArcaneLightConfig.isSoftVoxelShadowsEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build(),
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.MACRO_VOXEL_SKIP.set(!ArcaneLightConfig.isMacroVoxelSkipEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build()
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.AUTO_PATCH_AND_SWITCH.set(!ArcaneLightConfig.isAutoPatchAndSwitchEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build(),
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.AUTO_STATUS_BANNER.set(!ArcaneLightConfig.isAutoStatusBannerEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build()
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.auto_test_probe", ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.setAutoTestProbeOnFirstPatchEnabled(!ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_test_probe", ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build(),
+                        null
+                )
+        );
+    }
+
+    private int computeSettingsStep() {
+        return (this.height >= 280) ? 22 : 20;
+    }
+
+    private int computeSettingsBtnHeight() {
+        return (this.height >= 280) ? 19 : 18;
+    }
+
+    private int computeSettingsRowsPerPage(int totalRows, int footerY) {
+        int y0 = 48;
+        int step = computeSettingsStep();
+        int feedbackY = computeFeedbackY(footerY);
+        int availH = Math.max(step, (feedbackY - 4) - y0);
+        int unpagedMax = Math.max(1, availH / step);
+        if (totalRows <= unpagedMax) {
+            return totalRows;
+        }
+        return Math.max(1, (availH - 22) / step);
+    }
+
+    private int computeSettingsTotalPages(int totalRows, int rowsPerPage) {
+        if (totalRows <= 0) return 1;
+        return Math.max(1, (totalRows + rowsPerPage - 1) / rowsPerPage);
+    }
+
+    private void buildSettingsTab(int centerX, int footerY) {
+        List<SettingRow> rows = buildSettingsRows();
         int colW = Math.min(180, Math.max(136, (this.width - 36) / 2));
         int leftX = centerX - colW - 5;
         int rightX = centerX + 5;
-        int y0 = 46;
-        int step = (this.height >= 260) ? 22 : 20;
-        int btnH = (this.height >= 260) ? 19 : 17;
+        int y0 = 48;
+        int step = computeSettingsStep();
+        int btnH = computeSettingsBtnHeight();
 
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()),
-                        b -> {
-                            ArcaneLightConfig.ENABLED.set(!ArcaneLightConfig.isEnabled());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()));
-                        })
-                .bounds(leftX, y0, colW, btnH).build());
+        int rowsPerPage = computeSettingsRowsPerPage(rows.size(), footerY);
+        int totalPages = computeSettingsTotalPages(rows.size(), rowsPerPage);
+        settingsPage = Mth.clamp(settingsPage, 0, totalPages - 1);
 
-        this.addRenderableWidget(new IntBudgetSlider(
-                leftX, y0 + step, colW, btnH, "gui.arcanelight_bridge.opt.max_points",
-                0, LightBufferLayout.MAX_POINT_LIGHTS_ABI, ArcaneLightConfig.getMaxActivePoints(),
-                v -> { ArcaneLightConfig.MAX_ACTIVE_POINTS.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
+        int startIdx = settingsPage * rowsPerPage;
+        int endIdx = Math.min(rows.size(), startIdx + rowsPerPage);
+        for (int i = startIdx; i < endIdx; i++) {
+            int rowIdx = i - startIdx;
+            int y = y0 + rowIdx * step;
+            SettingRow row = rows.get(i);
+            if (row.left() != null) {
+                this.addRenderableWidget(row.left().create(leftX, y, colW, btnH));
+            }
+            if (row.right() != null) {
+                this.addRenderableWidget(row.right().create(rightX, y, colW, btnH));
+            }
+        }
 
-        this.addRenderableWidget(new IntBudgetSlider(
-                leftX, y0 + step * 2, colW, btnH, "gui.arcanelight_bridge.opt.max_capsules",
-                0, LightBufferLayout.MAX_CAPSULE_LIGHTS_ABI, ArcaneLightConfig.getMaxActiveCapsules(),
-                v -> { ArcaneLightConfig.MAX_ACTIVE_CAPSULES.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
+        if (totalPages > 1) {
+            int navY = y0 + rowsPerPage * step + 2;
+            int navBtnW = 72;
+            Button prevBtn = Button.builder(
+                            Component.translatable("gui.arcanelight_bridge.button.prev"),
+                            b -> {
+                                if (settingsPage > 0) {
+                                    flushConfigIfDirty();
+                                    settingsPage--;
+                                    rebuildWidgetsForTab();
+                                }
+                            })
+                    .bounds(leftX, navY, navBtnW, 20)
+                    .build();
+            prevBtn.active = settingsPage > 0;
+            this.addRenderableWidget(prevBtn);
 
-        this.addRenderableWidget(new IntBudgetSlider(
-                leftX, y0 + step * 3, colW, btnH, "gui.arcanelight_bridge.opt.max_shadows",
-                0, 16, ArcaneLightConfig.getMaxShadowLights(),
-                v -> { ArcaneLightConfig.MAX_SHADOW_LIGHTS.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(new IntBudgetSlider(
-                leftX, y0 + step * 4, colW, btnH, "gui.arcanelight_bridge.opt.shadow_steps",
-                0, 16, ArcaneLightConfig.getShadowSteps(),
-                v -> { ArcaneLightConfig.SHADOW_STEPS.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(new IntBudgetSlider(
-                leftX, y0 + step * 5, colW, btnH, "gui.arcanelight_bridge.opt.max_volumetric",
-                0, 16, ArcaneLightConfig.getMaxVolumetricLights(),
-                v -> { ArcaneLightConfig.MAX_VOLUMETRIC_LIGHTS.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()),
-                        b -> {
-                            ArcaneLightConfig.SOFT_VOXEL_SHADOWS.set(!ArcaneLightConfig.isSoftVoxelShadowsEnabled());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()));
-                        })
-                .bounds(leftX, y0 + step * 6, colW, btnH).build());
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()),
-                        b -> {
-                            ArcaneLightConfig.AUTO_PATCH_AND_SWITCH.set(!ArcaneLightConfig.isAutoPatchAndSwitchEnabled());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()));
-                        })
-                .bounds(leftX, y0 + step * 7, colW, btnH).build());
-
-        this.addRenderableWidget(new PercentSlider(
-                rightX, y0, colW, btnH, "gui.arcanelight_bridge.opt.global_strength",
-                0.0, 2.0, ArcaneLightConfig.getGlobalStrength(),
-                v -> { ArcaneLightConfig.GLOBAL_STRENGTH.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(new PercentSlider(
-                rightX, y0 + step, colW, btnH, "gui.arcanelight_bridge.opt.volumetric_scale",
-                0.0, 2.0, ArcaneLightConfig.getVolumetricScale(),
-                v -> { ArcaneLightConfig.VOLUMETRIC_SCALE.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(new PercentSlider(
-                rightX, y0 + step * 2, colW, btnH, "gui.arcanelight_bridge.opt.specular_scale",
-                0.0, 2.0, ArcaneLightConfig.getSpecularScale(),
-                v -> { ArcaneLightConfig.SPECULAR_SCALE.set(v); ArcaneLightConfig.saveSafely(); }
-        ));
-
-        this.addRenderableWidget(Button.builder(
-                        Component.translatable("gui.arcanelight_bridge.opt.texture_syntax", ArcaneLightConfig.getTextureSyntax().name()),
-                        b -> {
-                            AnchorPatchEngine.TextureSyntax next =
-                                    ArcaneLightConfig.getTextureSyntax() == AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE
-                                            ? AnchorPatchEngine.TextureSyntax.TEXTURE_STAGE
-                                            : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
-                            ArcaneLightConfig.TEXTURE_SYNTAX.set(next.name());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(Component.translatable("gui.arcanelight_bridge.opt.texture_syntax", next.name()));
-                        })
-                .bounds(rightX, y0 + step * 3, colW, btnH).build());
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()),
-                        b -> {
-                            ArcaneLightConfig.AUTO_HANDOFF_TERRAIN.set(!ArcaneLightConfig.isAutoHandoffTerrain());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()));
-                        })
-                .bounds(rightX, y0 + step * 4, colW, btnH).build());
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()),
-                        b -> {
-                            ArcaneLightConfig.AUTO_HANDOFF_VOLUMETRIC.set(!ArcaneLightConfig.isAutoHandoffVolumetric());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()));
-                        })
-                .bounds(rightX, y0 + step * 5, colW, btnH).build());
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()),
-                        b -> {
-                            ArcaneLightConfig.MACRO_VOXEL_SKIP.set(!ArcaneLightConfig.isMacroVoxelSkipEnabled());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()));
-                        })
-                .bounds(rightX, y0 + step * 6, colW, btnH).build());
-
-        this.addRenderableWidget(Button.builder(
-                        toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()),
-                        b -> {
-                            ArcaneLightConfig.AUTO_STATUS_BANNER.set(!ArcaneLightConfig.isAutoStatusBannerEnabled());
-                            ArcaneLightConfig.saveSafely();
-                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()));
-                        })
-                .bounds(rightX, y0 + step * 7, colW, btnH).build());
+            Button nextBtn = Button.builder(
+                            Component.translatable("gui.arcanelight_bridge.button.next"),
+                            b -> {
+                                if (settingsPage + 1 < totalPages) {
+                                    flushConfigIfDirty();
+                                    settingsPage++;
+                                    rebuildWidgetsForTab();
+                                }
+                            })
+                    .bounds(rightX + colW - navBtnW, navY, navBtnW, 20)
+                    .build();
+            nextBtn.active = settingsPage + 1 < totalPages;
+            this.addRenderableWidget(nextBtn);
+        }
     }
 
     private void handlePatchPackAsync(ShaderPackDetector.DetectedPack pack) {
-        if (busyPatching) return;
-        busyPatching = true;
+        if (AnchorPatchEngine.isPatchInProgress() || !MANUAL_OP_IN_PROGRESS.compareAndSet(false, true)) {
+            return;
+        }
         ArcaneLightClientRuntime.onManualPatchRequested(pack.displayName());
         feedbackColor = 0xFFDD66;
         feedbackLine = Component.translatable("gui.arcanelight_bridge.status.patching", pack.displayName());
@@ -383,15 +570,20 @@ public final class PatcherScreen extends Screen {
             return AnchorPatchEngine.patch(pack.sourcePath(), pack.expectedPatchedDir(), recipe, syntax, false);
         }).whenComplete((report, err) -> {
             Minecraft mc = Minecraft.getInstance();
-            if (mc == null) return;
+            if (mc == null) {
+                MANUAL_OP_IN_PROGRESS.set(false);
+                return;
+            }
             mc.execute(() -> {
-                busyPatching = false;
+                MANUAL_OP_IN_PROGRESS.set(false);
+                boolean succeeded = false;
                 if (err != null) {
                     Throwable cause = err.getCause() != null ? err.getCause() : err;
                     System.err.println("[ArcaneLightBridge] Async patch error: " + cause.getMessage());
                     feedbackColor = 0xFF5555;
                     feedbackLine = Component.translatable("gui.arcanelight_bridge.result.failed", String.valueOf(cause.getMessage()));
                 } else if (report != null && report.success()) {
+                    succeeded = true;
                     System.out.println("[ArcaneLightBridge] Patched '" + pack.displayName() + "' -> '"
                             + pack.expectedPatchedDir().getFileName() + "' (" + report.appliedRuleCount()
                             + " rules, warnings=" + report.warnings().size() + ")");
@@ -403,21 +595,27 @@ public final class PatcherScreen extends Screen {
                             report.appliedRuleCount()
                     );
                     ArcaneLightClientRuntime.invalidatePackCache();
-                    rescanPacks();
                 } else {
                     String errMsg = report != null ? report.summaryError() : "Unknown error";
                     System.err.println("[ArcaneLightBridge] Failed patching '" + pack.displayName() + "': " + errMsg);
                     feedbackColor = 0xFF5555;
                     feedbackLine = Component.translatable("gui.arcanelight_bridge.result.failed", errMsg);
                 }
-                rebuildWidgetsForTab();
+                if (this.minecraft != null && this.minecraft.screen == this) {
+                    if (succeeded) {
+                        rescanPacksAsync();
+                    } else {
+                        rebuildWidgetsForTab();
+                    }
+                }
             });
         });
     }
 
     private void handleGeneratePocAsync() {
-        if (busyPatching) return;
-        busyPatching = true;
+        if (AnchorPatchEngine.isPatchInProgress() || !MANUAL_OP_IN_PROGRESS.compareAndSet(false, true)) {
+            return;
+        }
         feedbackColor = 0xFFDD66;
         feedbackLine = Component.translatable("gui.arcanelight_bridge.status.patching", PocShaderPackGenerator.POC_PACK_NAME);
         rebuildWidgetsForTab();
@@ -432,9 +630,12 @@ public final class PatcherScreen extends Screen {
             }
         }).whenComplete((out, err) -> {
             Minecraft mc = Minecraft.getInstance();
-            if (mc == null) return;
+            if (mc == null) {
+                MANUAL_OP_IN_PROGRESS.set(false);
+                return;
+            }
             mc.execute(() -> {
-                busyPatching = false;
+                MANUAL_OP_IN_PROGRESS.set(false);
                 if (err != null) {
                     Throwable cause = err.getCause() != null ? err.getCause() : err;
                     feedbackColor = 0xFF5555;
@@ -445,7 +646,9 @@ public final class PatcherScreen extends Screen {
                     feedbackLine = Component.translatable("gui.arcanelight_bridge.result.poc_ok", out.getFileName().toString());
                     ArcaneLightClientRuntime.invalidatePackCache();
                 }
-                rebuildWidgetsForTab();
+                if (this.minecraft != null && this.minecraft.screen == this) {
+                    rebuildWidgetsForTab();
+                }
             });
         });
     }
@@ -455,38 +658,87 @@ public final class PatcherScreen extends Screen {
                 Component.translatable(enabled ? "gui.arcanelight_bridge.on" : "gui.arcanelight_bridge.off"));
     }
 
+    private boolean matchesStudioKeybind(int keyCode, int scanCode) {
+        Minecraft mc = this.minecraft != null ? this.minecraft : Minecraft.getInstance();
+        if (mc != null && mc.options != null && mc.options.keyMappings != null) {
+            for (KeyMapping mapping : mc.options.keyMappings) {
+                if (mapping != null && STUDIO_KEYBIND_NAME.equals(mapping.getName())) {
+                    return !mapping.isUnbound() && mapping.matches(keyCode, scanCode);
+                }
+            }
+        }
+        return keyCode == InputConstants.KEY_RBRACKET;
+    }
+
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == InputConstants.KEY_RBRACKET) {
+        if (matchesStudioKeybind(keyCode, scanCode)) {
             onClose();
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
+    /**
+     * Cross-loader background hook: overrides MC 1.21.1 {@code Screen.renderBackground(GuiGraphics, int, int, float)}
+     * as a no-op so {@code super.render(...)} does not blur or overwrite our custom translucent backdrop, while
+     * compiling cleanly on MC 1.20.1 Forge (where {@code Screen} only has the 1-arg overload).
+     */
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // Backdrop is rendered cleanly once in render() before super.render() on both MC 1.20.1 and 1.21.1.
+    }
+
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(0, 0, this.width, this.height, 0xBB0D111A);
+        int bgColor = (this.minecraft == null || this.minecraft.level == null) ? 0xFF0D111A : 0xBB0D111A;
+        graphics.fill(0, 0, this.width, this.height, bgColor);
         super.render(graphics, mouseX, mouseY, partialTick);
 
         graphics.drawCenteredString(this.font, this.title, this.width / 2, 10, 0x7CE8FF);
 
+        int footerY = computeFooterY();
         if (activeTab == 0) {
             renderStatusBanner(graphics);
-            renderDetectedPacksList(graphics);
+            renderDetectedPacksList(graphics, footerY);
+        } else {
+            renderSettingsPageIndicator(graphics, footerY);
         }
 
         if (!feedbackLine.getString().isEmpty()) {
             String trimmedFb = ellipsize(feedbackLine.getString(), Math.max(120, this.width - 24));
-            graphics.drawCenteredString(this.font, trimmedFb, this.width / 2, Math.max(this.height - 42, 174), feedbackColor);
+            graphics.drawCenteredString(this.font, trimmedFb, this.width / 2, computeFeedbackY(footerY), feedbackColor);
+        }
+    }
+
+    private void renderSettingsPageIndicator(GuiGraphics graphics, int footerY) {
+        int totalRows = 9;
+        int rowsPerPage = computeSettingsRowsPerPage(totalRows, footerY);
+        int totalPages = computeSettingsTotalPages(totalRows, rowsPerPage);
+        if (totalPages > 1) {
+            int page = Mth.clamp(settingsPage, 0, totalPages - 1);
+            int navY = 48 + rowsPerPage * computeSettingsStep() + 8;
+            graphics.drawCenteredString(
+                    this.font,
+                    Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
+                    this.width / 2, navY, 0x99BBDD
+            );
         }
     }
 
     private void renderStatusBanner(GuiGraphics graphics) {
         int centerX = this.width / 2;
-        String activeName = IrisOculusBridge.isShaderPackInUse()
-                ? IrisOculusBridge.getActiveShaderPackName()
-                : Component.translatable("gui.arcanelight_bridge.status.vanilla").getString();
+        String activeName;
+        if (IrisOculusBridge.isShaderPackInUse()) {
+            activeName = IrisOculusBridge.getActiveShaderPackName();
+        } else if (IrisOculusBridge.areShadersEnabledInConfig()) {
+            activeName = IrisOculusBridge.getConfiguredShaderPackName();
+        } else {
+            activeName = "";
+        }
+        if (activeName == null || activeName.isBlank()) {
+            activeName = Component.translatable("gui.arcanelight_bridge.status.vanilla").getString();
+        }
+
         graphics.drawCenteredString(
                 this.font,
                 ellipsize(Component.translatable("gui.arcanelight_bridge.status.active_pack", activeName).getString(), this.width - 24),
@@ -538,7 +790,7 @@ public final class PatcherScreen extends Screen {
         }
     }
 
-    private void renderDetectedPacksList(GuiGraphics graphics) {
+    private void renderDetectedPacksList(GuiGraphics graphics, int footerY) {
         int centerX = this.width / 2;
         int rowLeft = computeRowLeft(centerX);
         int totalW = computeRowWidth();
@@ -547,15 +799,18 @@ public final class PatcherScreen extends Screen {
         int rowY = 120;
 
         if (detectedPacks.isEmpty()) {
+            String emptyKey = scanningPacks
+                    ? "gui.arcanelight_bridge.status.scanning"
+                    : "gui.arcanelight_bridge.no_packs";
             graphics.drawCenteredString(
                     this.font,
-                    Component.translatable("gui.arcanelight_bridge.no_packs"),
-                    centerX, rowY + 8, 0xAAAAAA
+                    Component.translatable(emptyKey),
+                    centerX, rowY + 8, scanningPacks ? 0x99BBDD : 0xAAAAAA
             );
             return;
         }
 
-        int rowsPerPage = computeRowsPerPage();
+        int rowsPerPage = computeRowsPerPage(footerY);
         int totalPages = computeTotalPages(rowsPerPage);
         int page = Mth.clamp(currentPage, 0, totalPages - 1);
         int startIdx = page * rowsPerPage;
@@ -630,7 +885,14 @@ public final class PatcherScreen extends Screen {
     }
 
     @Override
+    public void removed() {
+        flushConfigIfDirty();
+        super.removed();
+    }
+
+    @Override
     public void onClose() {
+        flushConfigIfDirty();
         Minecraft.getInstance().setScreen(this.parent);
     }
 
@@ -639,13 +901,18 @@ public final class PatcherScreen extends Screen {
         private final int min;
         private final int max;
         private final IntConsumer onChanged;
+        private final Runnable onReleaseSave;
 
-        IntBudgetSlider(int x, int y, int w, int h, String langKey, int min, int max, int initial, IntConsumer onChanged) {
+        IntBudgetSlider(
+                int x, int y, int w, int h, String langKey, int min, int max, int initial,
+                IntConsumer onChanged, Runnable onReleaseSave
+        ) {
             super(x, y, w, h, Component.empty(), (max > min) ? (double) (initial - min) / (max - min) : 0.0);
             this.langKey = langKey;
             this.min = min;
             this.max = max;
             this.onChanged = onChanged;
+            this.onReleaseSave = onReleaseSave;
             updateMessage();
         }
 
@@ -662,6 +929,14 @@ public final class PatcherScreen extends Screen {
         protected void applyValue() {
             onChanged.accept(currentInt());
         }
+
+        @Override
+        public void onRelease(double mouseX, double mouseY) {
+            super.onRelease(mouseX, mouseY);
+            if (onReleaseSave != null) {
+                onReleaseSave.run();
+            }
+        }
     }
 
     private static final class PercentSlider extends AbstractSliderButton {
@@ -669,13 +944,18 @@ public final class PatcherScreen extends Screen {
         private final double min;
         private final double max;
         private final DoubleConsumer onChanged;
+        private final Runnable onReleaseSave;
 
-        PercentSlider(int x, int y, int w, int h, String langKey, double min, double max, double initial, DoubleConsumer onChanged) {
+        PercentSlider(
+                int x, int y, int w, int h, String langKey, double min, double max, double initial,
+                DoubleConsumer onChanged, Runnable onReleaseSave
+        ) {
             super(x, y, w, h, Component.empty(), (max > min) ? (initial - min) / (max - min) : 0.0);
             this.langKey = langKey;
             this.min = min;
             this.max = max;
             this.onChanged = onChanged;
+            this.onReleaseSave = onReleaseSave;
             updateMessage();
         }
 
@@ -692,6 +972,14 @@ public final class PatcherScreen extends Screen {
         @Override
         protected void applyValue() {
             onChanged.accept(currentVal());
+        }
+
+        @Override
+        public void onRelease(double mouseX, double mouseY) {
+            super.onRelease(mouseX, mouseY);
+            if (onReleaseSave != null) {
+                onReleaseSave.run();
+            }
         }
     }
 }

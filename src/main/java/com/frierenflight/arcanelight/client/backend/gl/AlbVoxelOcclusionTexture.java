@@ -48,8 +48,9 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
     private final int[] pboIds = new int[2];
     private int pboIndex = 0;
     private boolean pbosInitialized = false;
-    private boolean allocated = false;
+    private volatile boolean allocated = false;
     private int allocatedHeight = 0;
+    private boolean loggedAllocFailureOnce = false;
 
     public AlbVoxelOcclusionTexture() {
         this.emptyBuf = allocateReusableDirectBuffer();
@@ -103,7 +104,14 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
     }
 
     public boolean isAllocated() {
-        return allocated && this.id > 0 && GL11.glIsTexture(this.id);
+        return allocated && this.id > 0;
+    }
+
+    @Override
+    public void releaseId() {
+        allocated = false;
+        allocatedHeight = 0;
+        super.releaseId();
     }
 
     private void ensurePbos() {
@@ -153,13 +161,29 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 0);
 
+                for (int k = 0; k < 32 && GL11.glGetError() != GL11.GL_NO_ERROR; k++) {
+                    // Bounded drain of pre-existing GL error state (prevents spin-lock on GL_CONTEXT_LOST)
+                }
+
                 GL11.glTexImage2D(
                         GL11.GL_TEXTURE_2D, 0, GL30.GL_R8,
                         TEX_WIDTH, targetHeight, 0,
                         GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, data
                 );
-                allocated = true;
-                allocatedHeight = targetHeight;
+                int err = GL11.glGetError();
+                if (err != GL11.GL_NO_ERROR) {
+                    allocated = false;
+                    allocatedHeight = 0;
+                    if (!loggedAllocFailureOnce) {
+                        loggedAllocFailureOnce = true;
+                        System.err.println("[ArcaneLightBridge] GL_R8 allocation returned GL error 0x"
+                                + Integer.toHexString(err) + " for albVoxelTex (" + TEX_WIDTH + "x" + targetHeight
+                                + "); keeping allocated=false.");
+                    }
+                } else {
+                    allocated = true;
+                    allocatedHeight = targetHeight;
+                }
             } else {
                 int pbo = pboIds[pboIndex & 1];
                 pboIndex++;
@@ -195,21 +219,28 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
     public void close() {
         allocated = false;
         allocatedHeight = 0;
-        if (pbosInitialized) {
-            pbosInitialized = false;
-            for (int i = 0; i < pboIds.length; i++) {
-                if (pboIds[i] > 0) {
-                    try {
-                        GL15.glDeleteBuffers(pboIds[i]);
-                    } catch (Throwable ignored) {
+        Runnable cleanup = () -> {
+            if (pbosInitialized) {
+                pbosInitialized = false;
+                for (int i = 0; i < pboIds.length; i++) {
+                    if (pboIds[i] > 0) {
+                        try {
+                            GL15.glDeleteBuffers(pboIds[i]);
+                        } catch (Throwable ignored) {
+                        }
+                        pboIds[i] = 0;
                     }
-                    pboIds[i] = 0;
                 }
             }
-        }
-        if (this.id != -1) {
-            TextureUtil.releaseTextureId(this.id);
-            this.id = -1;
+            if (this.id != -1) {
+                TextureUtil.releaseTextureId(this.id);
+                this.id = -1;
+            }
+        };
+        if (RenderSystem.isOnRenderThread()) {
+            cleanup.run();
+        } else {
+            RenderSystem.recordRenderCall(cleanup::run);
         }
     }
 }

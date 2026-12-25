@@ -4,7 +4,7 @@
   "uploadStage": "AFTER_SKY",
   "supportsTerrain": true,
   "supportsVolumetric": true,
-  "supportsContactShadows": true,
+  "supportsContactShadows": false,
   "detectFiles": [
     "shaders/lib/lighting/mainLighting.glsl",
     "shaders/program/composite1.glsl"
@@ -64,7 +64,7 @@
         { "type": "REGEX", "pattern": "(?m)^\\s*color\\.rgb\\s*\\*=\\s*sceneLighting", "position": "AFTER" },
         { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+DoLighting\\s*\\(", "position": "BEFORE" }
       ],
-      "snippet": "    // ALB_COMP_FORWARD_PBR_V1\n    {\n        vec3 albWorldN = normalize(mat3(gbufferModelViewInverse) * normalM);\n        float albRough = clamp(1.0 - smoothnessG, 0.04, 0.96);\n        vec3 albF0 = vec3(mix(0.04, 0.55, smoothnessG * smoothnessG));\n        color.rgb += albEvaluateForwardPbr(playerPos, albWorldN, albUnlitAlbedo, albRough, albF0, 0.0) * 0.72;\n    }\n"
+      "snippet": "    // ALB_COMP_FORWARD_PBR_V1\n    {\n        vec3 albWorldN = normalize(mat3(gbufferModelViewInverse) * normalM);\n        float albRough = clamp(1.0 - smoothnessG, 0.04, 0.96);\n        vec3 albF0 = vec3(mix(0.04, 0.55, smoothnessG * smoothnessG));\n        vec3 albLinAlbedo = pow(albUnlitAlbedo, vec3(2.2));\n        vec3 albLit = albEvaluateForwardPbr(playerPos, albWorldN, albLinAlbedo, albRough, albF0, 0.0) * 0.72;\n        if (dot(albLit, albLit) > 1.0e-8) {\n            vec3 albLinColor = pow(max(color.rgb, vec3(1.0e-5)), vec3(2.2)) + albLit;\n            color.rgb = pow(max(albLinColor, vec3(1.0e-6)), vec3(1.0 / 2.2));\n        }\n    }\n"
     },
     {
       "id": "comp_water_glass_reflection",
@@ -74,12 +74,13 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "comp_main_lighting_include",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_COMP_WATER_REFLECT_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*color\\.rgb\\s*=\\s*mix\\(color\\.rgb\\s*,\\s*reflection\\.rgb\\s*,\\s*fresnelM\\)\\s*;", "position": "BEFORE" }
       ],
-      "snippet": "        // ALB_COMP_WATER_REFLECT_V1\n        {\n            vec3 albWaterWorldN = normalize(mat3(gbufferModelViewInverse) * normalM);\n            float albWaterRough = clamp(mix(0.04, 0.20, 1.0 - max(smoothnessG, reflectMult)), 0.03, 0.32);\n            reflection.rgb += albEvaluateMirrorReflection(playerPos, albWaterWorldN, albWaterRough, 1.0) * 1.15;\n        }\n"
+      "snippet": "        // ALB_COMP_WATER_REFLECT_V1\n        {\n            vec3 albWaterWorldN = normalize(mat3(gbufferModelViewInverse) * normalM);\n            float albWaterRough = clamp(mix(0.04, 0.20, 1.0 - max(smoothnessG, reflectMult)), 0.03, 0.32);\n            vec3 albRefl = albEvaluateMirrorReflection(playerPos, albWaterWorldN, albWaterRough, 1.0) * 1.15;\n            if (dot(albRefl, albRefl) > 1.0e-8) {\n                vec3 albLinRefl = pow(max(reflection.rgb, vec3(1.0e-5)), vec3(2.2)) + albRefl;\n                reflection.rgb = pow(max(albLinRefl, vec3(1.0e-6)), vec3(1.0 / 2.2));\n            }\n        }\n"
     },
     {
       "id": "comp_composite_volumetric_include",
@@ -106,6 +107,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "comp_composite_volumetric_include",
       "checkSamplerBudget": true,
       "guardMarker": "ALB_COMP_VOL_INJECT_V1",
       "anchors": [

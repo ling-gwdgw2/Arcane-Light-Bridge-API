@@ -52,11 +52,17 @@ float albFetchMacroSlabByte(int mx, int macroSlabY, int mz) {
 }
 
 // Tests bit [0..7] of an exact 8-bit integer float (0.0..255.0)
+// GLSL 120 branch uses exact IEEE-754 power-of-2 multiplications (0 ULP error; avoids SFU exp2/rcp).
 bool albTestByteBit(float byteVal, int bit) {
 #if __VERSION__ >= 130
     return (int(byteVal + 0.5) & (1 << bit)) != 0;
 #else
-    float shifted = floor(byteVal / exp2(float(bit)));
+    float v = floor(byteVal + 0.5);
+    int b = bit;
+    if (b >= 4) { v *= 0.0625; b -= 4; }
+    if (b >= 2) { v *= 0.25; b -= 2; }
+    if (b >= 1) { v *= 0.5; }
+    float shifted = floor(v);
     return (shifted - 2.0 * floor(shifted * 0.5)) > 0.5;
 #endif
 }
@@ -67,17 +73,31 @@ bool albTestMaskBit24(float maskVal, int bit) {
 #if __VERSION__ >= 130
     return (int(maskVal) & (1 << bit)) != 0;
 #else
-    float shifted = floor(maskVal / exp2(float(bit)));
+    float v = maskVal;
+    int b = bit;
+    if (b >= 16) { v *= 0.00390625; v *= 0.00390625; b -= 16; }
+    if (b >= 8) { v *= 0.00390625; b -= 8; }
+    if (b >= 4) { v *= 0.0625; b -= 4; }
+    if (b >= 2) { v *= 0.25; b -= 2; }
+    if (b >= 1) { v *= 0.5; }
+    float shifted = floor(v);
     return (shifted - 2.0 * floor(shifted * 0.5)) > 0.5;
 #endif
 }
 
-// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..15])
+// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..31])
 bool albHasFeatureFlag(float flagsVal, int bitIndex) {
 #if __VERSION__ >= 130
     return (int(flagsVal + 0.5) & (1 << bitIndex)) != 0;
 #else
-    float shifted = floor(floor(flagsVal + 0.5) / exp2(float(bitIndex)));
+    float v = floor(flagsVal + 0.5);
+    int b = bitIndex;
+    if (b >= 16) { v *= 0.00390625; v *= 0.00390625; b -= 16; }
+    if (b >= 8) { v *= 0.00390625; b -= 8; }
+    if (b >= 4) { v *= 0.0625; b -= 4; }
+    if (b >= 2) { v *= 0.25; b -= 2; }
+    if (b >= 1) { v *= 0.5; }
+    float shifted = floor(v);
     return (shifted - 2.0 * floor(shifted * 0.5)) > 0.5;
 #endif
 }

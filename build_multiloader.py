@@ -113,15 +113,97 @@ def collect_java_files(root_dir):
     return files
 
 
+def _replace_rl_from_namespace_and_path(code):
+    """Replaces ResourceLocation.fromNamespaceAndPath(a, b) with new ResourceLocation(a, b)
+    using balanced-parenthesis, string-, and comment-aware scanning."""
+    marker = 'ResourceLocation.fromNamespaceAndPath('
+    out = []
+    i = 0
+    n = len(code)
+    while i < n:
+        c = code[i]
+        # Preserve comments and string/char literals untouched
+        if c == '/' and i + 1 < n and code[i + 1] == '/':
+            nl = code.find('\n', i + 2)
+            end = n if nl < 0 else nl + 1
+            out.append(code[i:end])
+            i = end
+            continue
+        if c == '/' and i + 1 < n and code[i + 1] == '*':
+            end = code.find('*/', i + 2)
+            end = n if end < 0 else end + 2
+            out.append(code[i:end])
+            i = end
+            continue
+        if c in ('"', "'"):
+            q = c
+            j = i + 1
+            while j < n:
+                if code[j] == '\\':
+                    j += 2
+                    continue
+                if code[j] == q:
+                    j += 1
+                    break
+                j += 1
+            out.append(code[i:j])
+            i = j
+            continue
+
+        if code.startswith(marker, i) and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in ('_', '$'))):
+            arg_start = i + len(marker)
+            j = arg_start
+            depth = 1
+            comma_idx = -1
+            while j < n and depth > 0:
+                ch = code[j]
+                if ch == '/' and j + 1 < n and code[j + 1] == '/':
+                    nl = code.find('\n', j + 2)
+                    j = n if nl < 0 else nl + 1
+                    continue
+                if ch == '/' and j + 1 < n and code[j + 1] == '*':
+                    end = code.find('*/', j + 2)
+                    j = n if end < 0 else end + 2
+                    continue
+                if ch in ('"', "'"):
+                    q = ch
+                    j += 1
+                    while j < n:
+                        if code[j] == '\\':
+                            j += 2
+                            continue
+                        if code[j] == q:
+                            j += 1
+                            break
+                        j += 1
+                    continue
+                if ch in ('(', '[', '{'):
+                    depth += 1
+                elif ch in (')', ']', '}'):
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif ch == ',' and depth == 1 and comma_idx < 0:
+                    comma_idx = j
+                j += 1
+
+            if depth == 0 and comma_idx >= 0:
+                arg1 = _replace_rl_from_namespace_and_path(code[arg_start:comma_idx].strip())
+                arg2 = _replace_rl_from_namespace_and_path(code[comma_idx + 1:j].strip())
+                out.append(f'new ResourceLocation({arg1}, {arg2})')
+                i = j + 1
+                continue
+
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
 def adapt_common_source_for_forge(code, filename=''):
     """Adapts NeoForge 1.21.1 shared trunk Java source into Forge 1.20.1 Java 17 source."""
     code = code.replace('net.neoforged.neoforge.common.ModConfigSpec', 'net.minecraftforge.common.ForgeConfigSpec')
     code = code.replace('ModConfigSpec', 'ForgeConfigSpec')
-    code = re.sub(
-        r'ResourceLocation\.fromNamespaceAndPath\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)',
-        r'new ResourceLocation(\1, \2)',
-        code,
-    )
+    code = _replace_rl_from_namespace_and_path(code)
     return code
 
 
@@ -360,6 +442,67 @@ class VerificationReport:
             self.all_passed = False
 
 
+def _has_parenthesized_ternary_in_expr(stripped):
+    """Balanced-parenthesis detector catching parenthesized ternaries adjacent to operators
+    (even when branches contain nested function calls like max(x, 0.0))."""
+    ops = set('+-*/<>!=')
+    n = len(stripped)
+    for i, ch in enumerate(stripped):
+        if ch != '(':
+            continue
+        # Find previous non-whitespace token to distinguish function calls from grouped expressions
+        prev_idx = i - 1
+        while prev_idx >= 0 and stripped[prev_idx].isspace():
+            prev_idx -= 1
+        prev_ch = stripped[prev_idx] if prev_idx >= 0 else ''
+        is_func_call = False
+        if prev_ch and (prev_ch.isalnum() or prev_ch == '_'):
+            tok_start = prev_idx
+            while tok_start > 0 and (stripped[tok_start - 1].isalnum() or stripped[tok_start - 1] == '_'):
+                tok_start -= 1
+            prev_word = stripped[tok_start:prev_idx + 1]
+            if prev_word not in ('return', 'case'):
+                is_func_call = True
+        if is_func_call:
+            continue
+
+        # Scan balanced (...) and look for top-level '?' followed by ':' (with no ';' inside)
+        depth = 1
+        j = i + 1
+        saw_q = False
+        saw_colon_after_q = False
+        saw_semi = False
+        while j < n and depth > 0:
+            cj = stripped[j]
+            if cj == '(':
+                depth += 1
+            elif cj == ')':
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1:
+                if cj == ';':
+                    saw_semi = True
+                    break
+                elif cj == '?':
+                    saw_q = True
+                elif cj == ':' and saw_q:
+                    saw_colon_after_q = True
+            j += 1
+
+        if depth != 0 or saw_semi or not saw_colon_after_q:
+            continue
+
+        next_idx = j + 1
+        while next_idx < n and stripped[next_idx].isspace():
+            next_idx += 1
+        next_ch = stripped[next_idx] if next_idx < n else ''
+
+        if prev_ch in ops or next_ch in ops:
+            return True
+    return False
+
+
 def check_glsl_veil_and_spirv_safety(source, name):
     """Static GLSL verification: Veil AST ternary safety, SPIR-V texture2D guard, include guards."""
     issues = []
@@ -372,9 +515,7 @@ def check_glsl_veil_and_spirv_safety(source, name):
     if re.search(r'\btexture2D\s*\(', stripped):
         if name != 'alb_binding_gl.glsl' or '#if __VERSION__ >= 130' not in source:
             issues.append(f'{name}: uses deprecated texture2D() outside GLSL 120 version guard (breaks GLSL 330/SPIR-V)')
-    if re.search(r'[+\-*/<>!=]\s*\([^()\n]*\?[^()\n]*:[^()\n]*\)', stripped) or re.search(
-        r'\([^()\n]*\?[^()\n]*:[^()\n]*\)\s*[+\-*/<>!=]', stripped
-    ):
+    if _has_parenthesized_ternary_in_expr(stripped):
         issues.append(f'{name}: nested parenthesized ternary inside expression (Veil AST hazard)')
     return issues
 

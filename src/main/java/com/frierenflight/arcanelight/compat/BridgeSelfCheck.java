@@ -60,29 +60,34 @@ public final class BridgeSelfCheck {
         boolean abi12 = manifest.isAbiV12OrNewer();
         boolean abi13 = manifest.isAbiV13OrNewer();
 
+        boolean strengthActive = globalStrength > 0.01f;
+
         boolean magicOk = pipelineHealthy
                 && lightTexReady
                 && manifest.supportsTerrain
                 && manifest.hookedTerrainPbr
-                && globalStrength > 0.01f;
+                && strengthActive;
 
         boolean voxelOk = pipelineHealthy
                 && voxelTexReady
                 && abi12
                 && manifest.hookedVoxelShadows
-                && shadowSteps > 0;
+                && shadowSteps > 0
+                && strengthActive;
 
         boolean waterOk = pipelineHealthy
                 && lightTexReady
                 && manifest.hookedWaterReflections
-                && specularScale > 0.01f;
+                && specularScale > 0.01f
+                && strengthActive;
 
         boolean volOk = pipelineHealthy
                 && lightTexReady
                 && manifest.supportsVolumetric
                 && manifest.hookedVolumetricFog
                 && volumetricScale > 0.01f
-                && maxVolumetricLights > 0;
+                && maxVolumetricLights > 0
+                && strengthActive;
 
         int pts = lastPack != null ? lastPack.packedPointCount() : 0;
         int caps = lastPack != null ? lastPack.packedCapsuleCount() : 0;

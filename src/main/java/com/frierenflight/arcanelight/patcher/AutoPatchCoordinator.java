@@ -57,11 +57,33 @@ public final class AutoPatchCoordinator {
     private String settlingPackName = null;
     private int settleCountdown = 0;
 
+    private enum AsyncJobMode {
+        PATCH_OR_CACHE,
+        UPGRADE,
+        RECOVER
+    }
+
+    private enum AsyncOutcomeKind {
+        PATCHED,
+        FAST_CACHE_HIT,
+        UNSUPPORTED,
+        FAILED
+    }
+
+    private record AsyncTaskResult(
+            AsyncOutcomeKind kind,
+            String family,
+            AnchorPatchEngine.PatchReport report,
+            String errorMessage
+    ) {}
+
     // Async patch context
-    private CompletableFuture<AnchorPatchEngine.PatchReport> pendingPatchFuture = null;
+    private CompletableFuture<AsyncTaskResult> pendingPatchFuture = null;
     private String pendingSourceName = null;
     private String pendingTargetName = null;
+    private String pendingExpectedCurrentPack = null;
     private boolean pendingIsUpgrade = false;
+    private AsyncJobMode pendingJobMode = null;
 
     // Post-reload verification context
     private String verifyExpectedPack = null;
@@ -188,6 +210,21 @@ public final class AutoPatchCoordinator {
             if (screenOpen) {
                 return;
             }
+            // H-9: If player disabled shaders (K) or manually switched to another shader pack
+            // during verification countdown, abort cleanly without rolling back or banning!
+            if (!shadersEnabledInConfig || !Objects.equals(verifyExpectedPack, configuredPack)) {
+                String currentPack = shadersEnabledInConfig ? configuredPack : "";
+                if (isManualRevertToOriginal(verifyExpectedPack, currentPack)) {
+                    userOptedOutPacks.add(currentPack);
+                }
+                verifyExpectedPack = null;
+                verifyRollbackPack = null;
+                verifyWasFreshPatch = false;
+                verifyCountdown = 0;
+                state = State.IDLE;
+                lastObservedPack = currentPack;
+                return;
+            }
             if (verifyCountdown > 0) {
                 verifyCountdown--;
                 return;
@@ -222,7 +259,7 @@ public final class AutoPatchCoordinator {
             return;
         }
 
-        // 2. Handle in-flight background async patch completion (works on BOTH Title Screen & In-World)
+        // 2. Handle in-flight background async patch/check completion (works on BOTH Title Screen & In-World)
         if (state == State.PATCHING_ASYNC) {
             if (pendingPatchFuture == null || !pendingPatchFuture.isDone()) {
                 return;
@@ -230,29 +267,61 @@ public final class AutoPatchCoordinator {
             if (!canAct) {
                 return; // Wait until player closes GUI / returns to TitleScreen or gameplay before reloading shaders
             }
-            AnchorPatchEngine.PatchReport report = null;
+            AsyncTaskResult result = null;
             Throwable err = null;
             try {
-                report = pendingPatchFuture.getNow(null);
+                result = pendingPatchFuture.getNow(null);
             } catch (Throwable t) {
                 err = t.getCause() != null ? t.getCause() : t;
             }
             String srcName = pendingSourceName;
             String targetName = pendingTargetName;
+            String expectedCurrent = pendingExpectedCurrentPack;
             boolean isUpgrade = pendingIsUpgrade;
+            AsyncJobMode mode = pendingJobMode;
             pendingPatchFuture = null;
             pendingSourceName = null;
             pendingTargetName = null;
+            pendingExpectedCurrentPack = null;
             pendingIsUpgrade = false;
+            pendingJobMode = null;
 
-            if (err != null || report == null || !report.success()) {
+            if (err == null && result != null && result.kind() == AsyncOutcomeKind.UNSUPPORTED) {
+                if (expectedCurrent != null && !expectedCurrent.isBlank()) {
+                    unsupportedSessionPacks.add(expectedCurrent);
+                }
+                state = State.IDLE;
+                return;
+            }
+
+            if (err != null || result == null || result.kind() == AsyncOutcomeKind.FAILED) {
                 if (srcName != null) failedSessionPacks.add(srcName);
                 if (targetName != null) failedSessionPacks.add(targetName);
                 state = State.IDLE;
                 String reason = err != null ? String.valueOf(err.getMessage())
-                        : (report != null ? report.summaryError() : "Unknown patch error");
+                        : (result != null && result.errorMessage() != null ? result.errorMessage() : "Unknown patch error");
                 callbacks.onAutoPatchFailed(srcName != null ? srcName : "", reason);
                 return;
+            }
+
+            // H-9: Verify player is STILL on the same source/target pack and shaders are still enabled
+            // before calling selectAndReloadShaderPack / reloadShaderPack (never hijack a pack switch!).
+            String currentPackNow = inWorld
+                    ? (shadersInUse ? activePack : (shadersEnabledInConfig ? configuredPack : ""))
+                    : (shadersEnabledInConfig ? configuredPack : "");
+            if (!shadersEnabledInConfig || !Objects.equals(expectedCurrent, currentPackNow)) {
+                state = State.IDLE;
+                lastObservedPack = currentPackNow;
+                return;
+            }
+
+            boolean wasFreshPatch = (result.kind() == AsyncOutcomeKind.PATCHED);
+            if (wasFreshPatch) {
+                callbacks.onAutoPatchStarted(
+                        srcName != null ? srcName : "",
+                        result.family() != null ? result.family() : "",
+                        isUpgrade
+                );
             }
 
             invalidateMenuCache();
@@ -264,13 +333,15 @@ public final class AutoPatchCoordinator {
                 if (srcName != null) failedSessionPacks.add(srcName);
                 if (targetName != null) failedSessionPacks.add(targetName);
                 state = State.IDLE;
-                callbacks.onAutoPatchFailed(srcName != null ? srcName : "", "Unable to switch Iris/Oculus shader pack");
+                if (mode != AsyncJobMode.PATCH_OR_CACHE || wasFreshPatch) {
+                    callbacks.onAutoPatchFailed(srcName != null ? srcName : "", "Unable to switch Iris/Oculus shader pack");
+                }
                 return;
             }
 
             verifyExpectedPack = targetName;
             verifyRollbackPack = srcName;
-            verifyWasFreshPatch = true;
+            verifyWasFreshPatch = wasFreshPatch;
             verifyCountdown = verifyDelayTicks;
             state = State.VERIFYING_RELOAD;
             return;
@@ -319,15 +390,28 @@ public final class AutoPatchCoordinator {
                     return;
                 }
                 Path srcPath = resolveSafe(recoveredSrcName);
-                String family = srcPath != null ? detectFamilySafe(srcPath, recoveredSrcName) : null;
-                if (family == null) {
+                if (srcPath == null) {
                     unsupportedSessionPacks.add(configuredPack);
                     return;
                 }
+                // M-10: Settle BEFORE scanning ZIP / launching async worker so ticks never spam ZIP I/O!
                 if (advanceSettle(configuredPack)) {
+                    if (AnchorPatchEngine.isPatchInProgress()) {
+                        return;
+                    }
                     System.out.println("[ArcaneLightBridge] Auto-recovering deleted patched pack '"
-                            + configuredPack + "' from '" + recoveredSrcName + "' (family=" + family + ")...");
-                    launchAsyncPatch(srcPath, configuredPath, recoveredSrcName, configuredPack, family, false, syntax, externalRecipesDir);
+                            + configuredPack + "' from '" + recoveredSrcName + "'...");
+                    launchAsyncJob(
+                            AsyncJobMode.RECOVER,
+                            srcPath,
+                            configuredPath,
+                            recoveredSrcName,
+                            configuredPack,
+                            configuredPack,
+                            false,
+                            syntax,
+                            externalRecipesDir
+                    );
                 }
                 return;
             }
@@ -345,17 +429,28 @@ public final class AutoPatchCoordinator {
             if (autoPatchEnabled
                     && !effectiveManifest.isAbiV13OrNewer()
                     && !failedSessionPacks.contains(observedPack)
+                    && !unsupportedSessionPacks.contains(observedPack)
                     && effectiveManifest.sourcePackName != null
                     && !effectiveManifest.sourcePackName.isBlank()) {
                 Path srcPath = resolveSafe(effectiveManifest.sourcePackName);
                 Path outDir = resolveSafe(observedPack);
                 if (srcPath != null && outDir != null && Files.exists(srcPath) && Files.isDirectory(outDir)) {
                     if (advanceSettle(observedPack)) {
-                        String fam = detectFamilySafe(srcPath, effectiveManifest.sourcePackName);
-                        if (fam != null) {
-                            launchAsyncPatch(srcPath, outDir, effectiveManifest.sourcePackName, observedPack, fam, true, syntax, externalRecipesDir);
+                        if (AnchorPatchEngine.isPatchInProgress()) {
                             return;
                         }
+                        launchAsyncJob(
+                                AsyncJobMode.UPGRADE,
+                                srcPath,
+                                outDir,
+                                effectiveManifest.sourcePackName,
+                                observedPack,
+                                observedPack,
+                                true,
+                                syntax,
+                                externalRecipesDir
+                        );
+                        return;
                     } else {
                         return;
                     }
@@ -372,7 +467,7 @@ public final class AutoPatchCoordinator {
             return;
         }
 
-        // 5. Active/configured pack is UNPATCHED -> Auto-Detect, Auto-Patch, .txt Sync & Auto-Switch
+        // 5. Active/configured pack is UNPATCHED -> Async Detect, Cache Check, Patch, .txt Sync & Auto-Switch
         if (!autoPatchEnabled
                 || userOptedOutPacks.contains(observedPack)
                 || failedSessionPacks.contains(observedPack)
@@ -385,13 +480,12 @@ public final class AutoPatchCoordinator {
             return;
         }
 
-        Path srcPath = resolveSafe(observedPack);
-        if (srcPath == null || !Files.exists(srcPath)) {
-            unsupportedSessionPacks.add(observedPack);
+        if (AnchorPatchEngine.isPatchInProgress()) {
             return;
         }
-        String family = detectFamilySafe(srcPath, observedPack);
-        if (family == null) {
+
+        Path srcPath = resolveSafe(observedPack);
+        if (srcPath == null || !Files.exists(srcPath)) {
             unsupportedSessionPacks.add(observedPack);
             return;
         }
@@ -405,28 +499,17 @@ public final class AutoPatchCoordinator {
             return;
         }
 
-        // Fast cache check: if an up-to-date ABI v1.3 patched folder for this exact source already exists, switch immediately!
-        PatchManifest existing = Files.isDirectory(outDir) ? PatchManifest.readFromDirectory(outDir) : null;
-        if (existing != null && existing.isAbiV13OrNewer() && family.equals(existing.packFamily)) {
-            String currentSha = AnchorPatchEngine.computeSourceSha256(srcPath);
-            if (!currentSha.isEmpty() && currentSha.equals(existing.sourceSha256)) {
-                AnchorPatchEngine.syncShaderSettingsTxt(srcPath, outDir);
-                invalidateMenuCache();
-                callbacks.invalidatePackCache();
-                if (callbacks.selectAndReloadShaderPack(targetName)) {
-                    verifyExpectedPack = targetName;
-                    verifyRollbackPack = observedPack;
-                    verifyWasFreshPatch = false;
-                    verifyCountdown = verifyDelayTicks;
-                    state = State.VERIFYING_RELOAD;
-                } else {
-                    failedSessionPacks.add(observedPack);
-                }
-                return;
-            }
-        }
-
-        launchAsyncPatch(srcPath, outDir, observedPack, targetName, family, false, syntax, externalRecipesDir);
+        launchAsyncJob(
+                AsyncJobMode.PATCH_OR_CACHE,
+                srcPath,
+                outDir,
+                observedPack,
+                targetName,
+                observedPack,
+                false,
+                syntax,
+                externalRecipesDir
+        );
     }
 
     private PatchManifest getCachedMenuManifest(String packName) {
@@ -435,7 +518,7 @@ public final class AutoPatchCoordinator {
         }
         cachedMenuPackName = packName;
         Path p = resolveSafe(packName);
-        cachedMenuManifest = (p != null && Files.isDirectory(p)) ? PatchManifest.readFromDirectory(p) : null;
+        cachedMenuManifest = ShaderPackDetector.readManifestFromPack(p);
         return cachedMenuManifest;
     }
 
@@ -470,10 +553,15 @@ public final class AutoPatchCoordinator {
 
     private boolean advanceSettle(String pack) {
         if (state != State.SETTLING || !Objects.equals(settlingPackName, pack)) {
+            if (settleDelayTicks <= 0) {
+                state = State.IDLE;
+                settlingPackName = null;
+                return true;
+            }
             state = State.SETTLING;
             settlingPackName = pack;
             settleCountdown = settleDelayTicks;
-            return settleCountdown <= 0;
+            return false;
         }
         if (settleCountdown > 0) {
             settleCountdown--;
@@ -484,27 +572,57 @@ public final class AutoPatchCoordinator {
         return true;
     }
 
-    private void launchAsyncPatch(
+    private void launchAsyncJob(
+            AsyncJobMode mode,
             Path srcPath,
             Path outDir,
             String srcName,
             String targetName,
-            String family,
+            String expectedCurrentPack,
             boolean isUpgrade,
             AnchorPatchEngine.TextureSyntax syntax,
             Path externalRecipesDir
     ) {
         state = State.PATCHING_ASYNC;
+        pendingJobMode = mode;
         pendingSourceName = srcName;
         pendingTargetName = targetName;
+        pendingExpectedCurrentPack = expectedCurrentPack;
         pendingIsUpgrade = isUpgrade;
-        callbacks.onAutoPatchStarted(srcName, family, isUpgrade);
 
         AnchorPatchEngine.TextureSyntax effSyntax = syntax != null
                 ? syntax : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
+
         pendingPatchFuture = CompletableFuture.supplyAsync(() -> {
+            String family = detectFamilySafe(srcPath, srcName);
+            if (family == null) {
+                return new AsyncTaskResult(AsyncOutcomeKind.UNSUPPORTED, null, null, null);
+            }
+
+            if (mode == AsyncJobMode.PATCH_OR_CACHE) {
+                PatchManifest existing = Files.isDirectory(outDir) ? PatchManifest.readFromDirectory(outDir) : null;
+                boolean hasExternalOverride =
+                        PatchRecipe.findExternalOverrideFile(family, externalRecipesDir) != null;
+                if (existing != null
+                        && existing.isAbiV13OrNewer()
+                        && family.equals(existing.packFamily)
+                        && effSyntax.name().equalsIgnoreCase(existing.textureSyntax)
+                        && !hasExternalOverride) {
+                    String currentSha = AnchorPatchEngine.computeSourceSha256(srcPath);
+                    if (!currentSha.isEmpty() && currentSha.equals(existing.sourceSha256)) {
+                        AnchorPatchEngine.syncShaderSettingsTxt(srcPath, outDir);
+                        return new AsyncTaskResult(AsyncOutcomeKind.FAST_CACHE_HIT, family, null, null);
+                    }
+                }
+            }
+
             PatchRecipe recipe = PatchRecipe.loadWithExternalOverride(family, externalRecipesDir);
-            return AnchorPatchEngine.patch(srcPath, outDir, recipe, effSyntax, false);
+            AnchorPatchEngine.PatchReport report = AnchorPatchEngine.patch(srcPath, outDir, recipe, effSyntax, false);
+            if (report != null && report.success()) {
+                return new AsyncTaskResult(AsyncOutcomeKind.PATCHED, family, report, null);
+            }
+            String errMsg = report != null ? report.summaryError() : "Unknown patch error";
+            return new AsyncTaskResult(AsyncOutcomeKind.FAILED, family, report, errMsg);
         }, executor);
     }
 

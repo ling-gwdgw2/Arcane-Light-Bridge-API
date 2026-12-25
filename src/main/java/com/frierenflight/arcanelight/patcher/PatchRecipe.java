@@ -34,6 +34,7 @@ public final class PatchRecipe {
         public List<String> targetFiles = Collections.emptyList();
         public String matchMode = "FIRST_MATCHING_FILE";
         public boolean optional = false;
+        public String requiresRule = "";
         public boolean checkSamplerBudget = true;
         public String guardMarker = "";
         public List<AnchorSpec> anchors = Collections.emptyList();
@@ -73,6 +74,7 @@ public final class PatchRecipe {
                 rule.targetFiles = MiniJson.asStringList(rm, "targetFiles");
                 rule.matchMode = MiniJson.asString(rm, "matchMode", "FIRST_MATCHING_FILE");
                 rule.optional = MiniJson.asBoolean(rm, "optional", false);
+                rule.requiresRule = MiniJson.asString(rm, "requiresRule", "");
                 rule.checkSamplerBudget = MiniJson.asBoolean(rm, "checkSamplerBudget", true);
                 rule.guardMarker = MiniJson.asString(rm, "guardMarker", "");
                 rule.snippet = MiniJson.asString(rm, "snippet", "");
@@ -99,6 +101,22 @@ public final class PatchRecipe {
     }
 
     /**
+     * Resolves an external recipe override file ({@code <externalPatchesDir>/<family>.json})
+     * if present and safely contained within {@code externalPatchesDir}, otherwise {@code null}.
+     */
+    public static Path findExternalOverrideFile(String family, Path externalPatchesDir) {
+        if (family == null || family.isBlank() || externalPatchesDir == null || !Files.isDirectory(externalPatchesDir)) {
+            return null;
+        }
+        Path root = externalPatchesDir.toAbsolutePath().normalize();
+        Path overrideFile = root.resolve(family + ".json").normalize();
+        if (overrideFile.startsWith(root) && Files.isRegularFile(overrideFile)) {
+            return overrideFile;
+        }
+        return null;
+    }
+
+    /**
      * Loads a recipe for {@code family}, prioritizing an external override JSON in
      * {@code externalPatchesDir} (e.g., {@code config/arcanelight_bridge/patches/<family>.json})
      * before falling back to the bundled JAR recipe.
@@ -107,18 +125,16 @@ public final class PatchRecipe {
         if (family == null || family.isBlank()) {
             return null;
         }
-        if (externalPatchesDir != null && Files.isDirectory(externalPatchesDir)) {
-            Path overrideFile = externalPatchesDir.resolve(family + ".json").normalize();
-            if (overrideFile.startsWith(externalPatchesDir.normalize()) && Files.isRegularFile(overrideFile)) {
-                try {
-                    String json = Files.readString(overrideFile, StandardCharsets.UTF_8);
-                    PatchRecipe recipe = fromJson(json);
-                    System.out.println("[ArcaneLightBridge] Loaded external patch recipe override: " + overrideFile);
-                    return recipe;
-                } catch (Throwable t) {
-                    System.err.println("[ArcaneLightBridge] Invalid external recipe " + overrideFile
-                            + " (" + t.getMessage() + "); falling back to bundled recipe.");
-                }
+        Path overrideFile = findExternalOverrideFile(family, externalPatchesDir);
+        if (overrideFile != null) {
+            try {
+                String json = Files.readString(overrideFile, StandardCharsets.UTF_8);
+                PatchRecipe recipe = fromJson(json);
+                System.out.println("[ArcaneLightBridge] Loaded external patch recipe override: " + overrideFile);
+                return recipe;
+            } catch (Throwable t) {
+                System.err.println("[ArcaneLightBridge] Invalid external recipe " + overrideFile
+                        + " (" + t.getMessage() + "); falling back to bundled recipe.");
             }
         }
         return loadBuiltin(family);

@@ -33,7 +33,9 @@ public interface ShaderPipelineBridge {
 
     /**
      * Returns {@code true} if shaders are enabled in Iris/Oculus config ({@code enableShaders=true}),
-     * even on the Title Screen where {@link #isShaderPackInUse()} is always {@code false}.
+     * including on the Title Screen or after a reload/fallback where {@link #isShaderPackInUse()} may
+     * be {@code false} (note: Iris may also pre-initialize an Overworld pipeline on the Title Screen
+     * before a reload, so config state is the authoritative enabled toggle).
      */
     default boolean areShadersEnabledInConfig() {
         return isShaderPackInUse();

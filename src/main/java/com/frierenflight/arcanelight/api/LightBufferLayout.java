@@ -85,6 +85,9 @@ public final class LightBufferLayout {
     public static final int DEFAULT_SECONDARY_VOXEL_CAP = 8;
 
     public static final float SIGN_EPSILON = 0.001f;
+    /** Offset applied to negative point/capsule shadow channel when {@code castShadow == false} (distinguishes from Tier-2 eligible lights). */
+    public static final float NO_SHADOW_ENCODING_OFFSET = 64.0f;
+    public static final int MAX_POINT_VOLUMETRIC_SLOTS = 4;
     public static final float MIN_SOFT_RADIUS = 0.05f;
     public static final float MIN_CORE_RADIUS = 0.05f;
 
@@ -378,11 +381,10 @@ public final class LightBufferLayout {
 
                 if (hasMatrices) {
                     float vz = mv[2] * relX + mv[6] * relY + mv[10] * relZ + mv[14];
-                    // Strictly behind camera: cannot affect direct lighting; cull if also beyond water reflection reach
+                    // Strictly behind camera: cannot affect direct lighting; cull only when depth
+                    // behind camera plane exceeds forward water reflection reach (avoids dropping side-offset reflections).
                     if (vz - maxR > 0.0f) {
-                        float distSq = relX * relX + relY * relY + relZ * relZ;
-                        float reflMax = maxR * 2.4f;
-                        if (distSq > reflMax * reflMax) {
+                        if (vz - maxR > maxR * 2.2f) {
                             continue;
                         }
                         effScore *= 0.25;
@@ -413,10 +415,10 @@ public final class LightBufferLayout {
                 if (hasMatrices) {
                     float svz = mv[2] * sX + mv[6] * sY + mv[10] * sZ + mv[14];
                     float evz = mv[2] * eX + mv[6] * eY + mv[10] * eZ + mv[14];
-                    if (svz - maxR > 0.0f && evz - maxR > 0.0f) {
-                        float distSq = pointToSegmentDistSq(sX, sY, sZ, eX, eY, eZ);
-                        float reflMax = maxR * 2.5f;
-                        if (distSq > reflMax * reflMax) {
+                    float minBehindZ = Math.min(svz, evz);
+                    if (minBehindZ - maxR > 0.0f) {
+                        // Use view-space depth behind camera plane so side-offset beams reflect on forward water.
+                        if (minBehindZ - maxR > maxR * 2.2f) {
                             continue;
                         }
                         effScore *= 0.25;
@@ -494,10 +496,13 @@ public final class LightBufferLayout {
             if (scratch.slotWantsVol[slot] && volUsed < cfg.maxVolumetricLights() && cfg.volumetricScale() > 1.0e-4f) {
                 if (isCap) {
                     scratch.capsuleVolGrant[idx] = true;
-                } else {
+                    volUsed++;
+                } else if (idx < MAX_POINT_VOLUMETRIC_SLOTS) {
+                    // Slot 246 stores volumetric weights only for top-4 Point Lights (0..3);
+                    // never burn volumetric quota on Point indices >= 4.
                     scratch.pointVolGrant[idx] = true;
+                    volUsed++;
                 }
-                volUsed++;
             }
         }
 
@@ -544,7 +549,14 @@ public final class LightBufferLayout {
             float linB = clampFloat(sanitizeNonNeg(staging.ptB[src]) * inten, 0.0f, 64.0f);
 
             float softR = clampFloat(sanitizeNonNeg(staging.ptSoftRadius[src]), MIN_SOFT_RADIUS, 32.0f);
-            float signedSoftR = scratch.pointShadowGrant[i] ? softR : -softR;
+            float signedSoftR;
+            if (scratch.pointShadowGrant[i]) {
+                signedSoftR = softR;
+            } else if (staging.ptCastShadow[src]) {
+                signedSoftR = -softR;
+            } else {
+                signedSoftR = -(softR + NO_SHADOW_ENCODING_OFFSET);
+            }
 
             writeVec4(out, base, relX, relY, relZ, maxR);
             writeVec4(out, base + 1, linR, linG, linB, signedSoftR);
@@ -599,7 +611,14 @@ public final class LightBufferLayout {
                     ? clampFloat(sanitizeNonNeg(staging.capVolWeight[src]), 0.0f, 8.0f)
                     : 0.0f;
             float encodedVol = volW + SIGN_EPSILON;
-            float signedVolAndShadow = scratch.capsuleShadowGrant[i] ? encodedVol : -encodedVol;
+            float signedVolAndShadow;
+            if (scratch.capsuleShadowGrant[i]) {
+                signedVolAndShadow = encodedVol;
+            } else if (staging.capCastShadow[src]) {
+                signedVolAndShadow = -encodedVol;
+            } else {
+                signedVolAndShadow = -(encodedVol + NO_SHADOW_ENCODING_OFFSET);
+            }
 
             writeVec4(out, base, sX, sY, sZ, maxR);
             writeVec4(out, base + 1, eX, eY, eZ, signedCoreR);
@@ -705,7 +724,8 @@ public final class LightBufferLayout {
         if (doTileCulling) {
             featureFlags |= FEATURE_TILE_CULLING;
         }
-        boolean secVoxelEnabled = ctx == null || ctx.enableSecondaryVoxelTier;
+        boolean shadowsAllowed = cfg.maxShadowLights() > 0 && cfg.shadowSteps() > 0;
+        boolean secVoxelEnabled = shadowsAllowed && (ctx == null || ctx.enableSecondaryVoxelTier);
         if (secVoxelEnabled) {
             featureFlags |= FEATURE_SECONDARY_VOXEL_TIER;
         }
@@ -726,7 +746,9 @@ public final class LightBufferLayout {
         float invRtW = ctx != null ? sanitizeNonNeg(ctx.invRtWidth) : 0.0f;
         float invRtH = ctx != null ? sanitizeNonNeg(ctx.invRtHeight) : 0.0f;
         float secMaxDist = ctx != null ? clampFloat(sanitizeNonNeg(ctx.secondaryVoxelMaxDist), 1.0f, 64.0f) : DEFAULT_SECONDARY_VOXEL_MAX_DIST;
-        int secCap = ctx != null ? clampInt(ctx.secondaryVoxelCap, 0, MAX_POINT_LIGHTS_ABI) : DEFAULT_SECONDARY_VOXEL_CAP;
+        int secCap = secVoxelEnabled
+                ? (ctx != null ? clampInt(ctx.secondaryVoxelCap, 0, MAX_POINT_LIGHTS_ABI) : DEFAULT_SECONDARY_VOXEL_CAP)
+                : 0;
         writeVec4(out, VIEWPORT_META_OFFSET, invRtW, invRtH, secMaxDist, (float) secCap);
         writeVec4(out, POINT_VOL_WEIGHTS_OFFSET, ptVolW0, ptVolW1, ptVolW2, ptVolW3);
 
@@ -848,19 +870,6 @@ public final class LightBufferLayout {
             indices[j + 1] = keyIdx;
             scores[j + 1] = keyScore;
         }
-    }
-
-    private static float pointToSegmentDistSq(float ax, float ay, float az, float bx, float by, float bz) {
-        float abx = bx - ax, aby = by - ay, abz = bz - az;
-        float abSq = abx * abx + aby * aby + abz * abz;
-        float t = 0.0f;
-        if (abSq > 1.0e-5f) {
-            t = clampFloat(-(ax * abx + ay * aby + az * abz) / abSq, 0.0f, 1.0f);
-        }
-        float px = ax + abx * t;
-        float py = ay + aby * t;
-        float pz = az + abz * t;
-        return px * px + py * py + pz * pz;
     }
 
     private static void writeVec4(FloatBuffer buf, int vec4Index, float x, float y, float z, float w) {

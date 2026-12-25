@@ -33,9 +33,10 @@ public final class AlbFloatDataTexture extends AbstractTexture {
     private final int[] pboIds = new int[2];
     private int pboIndex = 0;
     private boolean pbosInitialized = false;
-    private boolean allocated = false;
-    private boolean usingHalfFloatFallback = false;
+    private volatile boolean allocated = false;
+    private volatile boolean usingHalfFloatFallback = false;
     private boolean loggedFallbackOnce = false;
+    private boolean loggedAllocFailureOnce = false;
 
     public AlbFloatDataTexture() {
         this.cached4Kb = LightBufferLayout.allocateReusableDirectBuffer();
@@ -77,7 +78,13 @@ public final class AlbFloatDataTexture extends AbstractTexture {
     }
 
     public boolean isAllocated() {
-        return allocated && this.id > 0 && GL11.glIsTexture(this.id);
+        return allocated && this.id > 0;
+    }
+
+    @Override
+    public void releaseId() {
+        allocated = false;
+        super.releaseId();
     }
 
     public boolean isUsingHalfFloatFallback() {
@@ -128,8 +135,8 @@ public final class AlbFloatDataTexture extends AbstractTexture {
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 0);
 
-                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-                    // Drain pre-existing GL error state before probing RGBA32F
+                for (int k = 0; k < 32 && GL11.glGetError() != GL11.GL_NO_ERROR; k++) {
+                    // Bounded drain of pre-existing GL error state (prevents spin-lock on GL_CONTEXT_LOST)
                 }
 
                 GL11.glTexImage2D(
@@ -146,15 +153,27 @@ public final class AlbFloatDataTexture extends AbstractTexture {
                             LightBufferLayout.TEX_WIDTH, LightBufferLayout.TEX_HEIGHT, 0,
                             GL11.GL_RGBA, GL11.GL_FLOAT, data
                     );
-                    if (!loggedFallbackOnce) {
-                        loggedFallbackOnce = true;
-                        System.err.println("[ArcaneLightBridge] GL_RGBA32F allocation returned GL error 0x"
-                                + Integer.toHexString(err) + "; fell back to GL_RGBA16F (screen-tile bitmasks auto-disabled).");
+                    int fallbackErr = GL11.glGetError();
+                    if (fallbackErr != GL11.GL_NO_ERROR) {
+                        allocated = false;
+                        if (!loggedAllocFailureOnce) {
+                            loggedAllocFailureOnce = true;
+                            System.err.println("[ArcaneLightBridge] Both GL_RGBA32F (0x" + Integer.toHexString(err)
+                                    + ") and GL_RGBA16F fallback (0x" + Integer.toHexString(fallbackErr)
+                                    + ") failed to allocate albLightTex; keeping allocated=false.");
+                        }
+                    } else {
+                        allocated = true;
+                        if (!loggedFallbackOnce) {
+                            loggedFallbackOnce = true;
+                            System.err.println("[ArcaneLightBridge] GL_RGBA32F allocation returned GL error 0x"
+                                    + Integer.toHexString(err) + "; fell back to GL_RGBA16F (screen-tile bitmasks auto-disabled).");
+                        }
                     }
                 } else {
                     usingHalfFloatFallback = false;
+                    allocated = true;
                 }
-                allocated = true;
             } else {
                 int pbo = pboIds[pboIndex & 1];
                 pboIndex++;
@@ -190,21 +209,28 @@ public final class AlbFloatDataTexture extends AbstractTexture {
     @Override
     public void close() {
         allocated = false;
-        if (pbosInitialized) {
-            pbosInitialized = false;
-            for (int i = 0; i < pboIds.length; i++) {
-                if (pboIds[i] > 0) {
-                    try {
-                        GL15.glDeleteBuffers(pboIds[i]);
-                    } catch (Throwable ignored) {
+        Runnable cleanup = () -> {
+            if (pbosInitialized) {
+                pbosInitialized = false;
+                for (int i = 0; i < pboIds.length; i++) {
+                    if (pboIds[i] > 0) {
+                        try {
+                            GL15.glDeleteBuffers(pboIds[i]);
+                        } catch (Throwable ignored) {
+                        }
+                        pboIds[i] = 0;
                     }
-                    pboIds[i] = 0;
                 }
             }
-        }
-        if (this.id != -1) {
-            TextureUtil.releaseTextureId(this.id);
-            this.id = -1;
+            if (this.id != -1) {
+                TextureUtil.releaseTextureId(this.id);
+                this.id = -1;
+            }
+        };
+        if (RenderSystem.isOnRenderThread()) {
+            cleanup.run();
+        } else {
+            RenderSystem.recordRenderCall(cleanup::run);
         }
     }
 }

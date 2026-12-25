@@ -113,9 +113,14 @@ public final class PocShaderPackGenerator {
         manifest.sourcePackName = POC_PACK_NAME;
         manifest.uploadStage = LightBufferLayout.UploadStage.AFTER_BLOCK_ENTITIES.name();
         manifest.textureSyntax = resolved.name();
-        manifest.supportsTerrain = true;
-        manifest.supportsVolumetric = true;
+        // Diagnostic PoC pack renders only a HUD verification badge (no terrain PBR or volumetric lighting).
+        manifest.supportsTerrain = false;
+        manifest.supportsVolumetric = false;
         manifest.supportsContactShadows = false;
+        manifest.hookedTerrainPbr = false;
+        manifest.hookedVoxelShadows = false;
+        manifest.hookedWaterReflections = false;
+        manifest.hookedVolumetricFog = false;
         manifest.patchedFiles = List.of("shaders/shaders.properties", "shaders/composite.fsh", "shaders/final.fsh");
         manifest.samplerAudit = Map.of("shaders/composite.fsh", 3);
         manifest.writeToDirectory(packDir);

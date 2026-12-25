@@ -204,7 +204,7 @@ public final class AnchorPatchEngineTest {
             assertNotNull(manifest, "Manifest written");
             assertEquals("complementary", manifest.packFamily, "Manifest family");
             assertEquals(LightBufferLayout.UploadStage.AFTER_SKY, manifest.resolvedUploadStage(), "Complementary stage AFTER_SKY");
-            assertTrue(manifest.supportsContactShadows, "Complementary supports 3D Voxel Block Shadows");
+            assertFalse(manifest.supportsContactShadows, "Complementary is forward-only (uses 3D Voxel shadows, not deferred contact shadows)");
         } finally {
             deleteTree(tmp);
         }
@@ -349,6 +349,11 @@ public final class AnchorPatchEngineTest {
 
             String props = Files.readString(pack.resolve("shaders/shaders.properties"));
             assertTrue(props.contains("customTexture.albLightTex = arcanelight_bridge:dynamic/light_data"), "PoC respects CUSTOM_TEXTURE toggle");
+
+            PatchManifest pocManifest = PatchManifest.readFromDirectory(pack);
+            assertNotNull(pocManifest, "PoC manifest readable");
+            assertFalse(pocManifest.supportsTerrain, "Diagnostic PoC pack must not disable Zoltraak terrain fallback (M-9)");
+            assertFalse(pocManifest.supportsVolumetric, "Diagnostic PoC pack must not disable Zoltraak volumetric fallback (M-9)");
         } finally {
             deleteTree(tmp);
         }
@@ -586,13 +591,13 @@ public final class AnchorPatchEngineTest {
                         albedo.a = 0.9;
                     }
                     """);
-            files.put("shaders/programs/composite1.glsl", """
+            files.put("shaders/programs/composite1.glsl", "#ifdef FSH\nvoid main() { gl_FragData[0].rgb = color; }\n#endif\n");
+            files.put("shaders/programs/composite.glsl", """
                     #ifdef FSH
                     uniform sampler2D colortex0;
-                    #if defined VL || defined LPV_FOG || defined NETHER_SMOKE
+                    #ifdef WATER_FOG
                     uniform sampler2D depthtex0;
                     uniform mat4 gbufferProjectionInverse;
-                    uniform mat4 gbufferModelViewInverse;
                     #endif
                     void main() {
                         vec3 color = texture2D(colortex0, texCoord).rgb;
@@ -626,9 +631,13 @@ public final class AnchorPatchEngineTest {
             String water = Files.readString(outDir.resolve("shaders/programs/gbuffers_water.glsl"));
             assertTrue(water.contains("ALB_SOLAS_WATER_REFLECT_V1") && water.contains("albEvaluateMirrorReflection"), "Solas water reflection injected");
 
-            String c1 = Files.readString(outDir.resolve("shaders/programs/composite1.glsl"));
-            assertTrue(c1.contains("#if !defined VL && !defined LPV_FOG && !defined NETHER_SMOKE"), "Solas composite1 adds fallback uniform guards");
-            assertTrue(c1.contains("ALB_SOLAS_VOL_INJECT_V1"), "Solas volumetric injected");
+            String c0 = Files.readString(outDir.resolve("shaders/programs/composite.glsl"));
+            assertTrue(c0.contains("#ifndef WATER_FOG"), "Solas composite.glsl adds fallback uniform guard for LOW/MEDIUM/HIGH/ULTRA");
+            assertTrue(c0.contains("ALB_SOLAS_VOL_INJECT_V1"), "Solas volumetric injected in composite.glsl");
+
+            PatchManifest solasManifest = PatchManifest.readFromDirectory(outDir);
+            assertNotNull(solasManifest, "Solas manifest written");
+            assertFalse(solasManifest.supportsContactShadows, "Solas is forward-only (supportsContactShadows == false)");
         } finally {
             deleteTree(tmp);
         }
@@ -834,6 +843,11 @@ public final class AnchorPatchEngineTest {
                         albedo.rgb = pow(max(finalColor, vec3(0.0)), vec3(1.0 / 2.2));
                     }
                     """);
+            files.put("shaders/programs/composite.glsl", """
+                    #ifdef FSH
+                    void main() { gl_FragData[0].rgb = color; }
+                    #endif
+                    """);
             files.put("shaders/programs/composite1.glsl", """
                     #ifdef FSH
                     void main() { gl_FragData[0].rgb = color; }
@@ -1027,6 +1041,7 @@ public final class AnchorPatchEngineTest {
                         albedo.rgb = pow(max(finalColor, vec3(0.0)), vec3(1.0 / 2.2));
                     }
                     """);
+            files.put("shaders/programs/composite.glsl", "#ifdef FSH\nvoid main() { gl_FragData[0].rgb = color; }\n#endif\n");
             files.put("shaders/programs/composite1.glsl", "#ifdef FSH\nvoid main() { gl_FragData[0].rgb = color; }\n#endif\n");
             createZipPack(tmp.resolve("Solas-Shader-V3.10.zip"), files);
             Files.writeString(tmp.resolve("Solas-Shader-V3.10.zip.txt"), "BLOOM=true\n");
@@ -1155,5 +1170,714 @@ public final class AnchorPatchEngineTest {
         } finally {
             IrisOculusBridge.setBridge(prev);
         }
+    }
+
+    @UnitTest
+    public void testLiveSceneTestProbeEmitsExactCoreRadiusAndVioletRgb() {
+        // Audit H-4: Verify LiveSceneTestProbe does not swap coreRadius with (r, g, b)
+        LiveSceneTestProbe probe = new LiveSceneTestProbe();
+        probe.start(10.0, 64.0, -5.0, 0.0, 0.0, -1.0, 40);
+        // Advance 12 ticks so fade-in (10 ticks) is complete (fade == 1.0)
+        for (int i = 0; i < 12; i++) {
+            probe.tickAndObserve(LightBufferLayout.PackResult.EMPTY, true);
+        }
+        final float[] captured = new float[5]; // radius, coreRadius, r, g, b
+        final boolean[] sawCap = {false};
+        probe.collectLights(10.0, 64.0, -5.0, 0.0f, new com.frierenflight.arcanelight.api.LightCollectorSink() {
+            @Override
+            public void addPoint(com.frierenflight.arcanelight.api.PointLightDesc light) {}
+
+            @Override
+            public void addCapsule(com.frierenflight.arcanelight.api.CapsuleLightDesc light) {
+                sawCap[0] = true;
+                captured[0] = light.radius();
+                captured[1] = light.coreRadius();
+                captured[2] = light.r();
+                captured[3] = light.g();
+                captured[4] = light.b();
+            }
+
+            @Override
+            public void addCapsule(
+                    double sx, double sy, double sz, double ex, double ey, double ez,
+                    float radius, float coreRadius, float r, float g, float b, float intensity,
+                    boolean voidDarkCore, boolean castShadow, float volumetricWeight, double priorityScore
+            ) {
+                sawCap[0] = true;
+                captured[0] = radius;
+                captured[1] = coreRadius;
+                captured[2] = r;
+                captured[3] = g;
+                captured[4] = b;
+            }
+        });
+        assertTrue(sawCap[0], "Probe emitted capsule beam");
+        assertEquals(18.0, captured[0], 1e-4, "Capsule radius == 18.0");
+        assertEquals(0.24, captured[1], 1e-4, "Capsule coreRadius == 0.24 (not swapped with RGB)");
+        assertEquals(0.62, captured[2], 1e-4, "Capsule R == 0.62");
+        assertEquals(0.34, captured[3], 1e-4, "Capsule G == 0.34");
+        assertEquals(1.00, captured[4], 1e-4, "Capsule B == 1.00");
+    }
+
+    @UnitTest
+    public void testAtomicStagingReplacesOutputAndDeletesStaleFilesOnRepatch() throws Exception {
+        // Audits H-8 & M-6: Atomic staging replaces outputDir cleanly and removes stale files from older versions
+        Path tmp = Files.createTempDirectory("alb_atomic_staging_test");
+        try {
+            Path src = tmp.resolve("Comp_Src");
+            Files.createDirectories(src.resolve("shaders/lib/lighting"));
+            Files.writeString(src.resolve("shaders/shaders.properties"), "profile.HIGH=1\n");
+            Files.writeString(src.resolve("shaders/lib/lighting/mainLighting.glsl"), """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        vec3 finalDiffuse = vec3(1.0);
+                        vec3 lightHighlight = vec3(0.0);
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+
+            Path outDir = tmp.resolve("Comp_Src" + ShaderPackDetector.PATCHED_SUFFIX);
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("complementary");
+            AnchorPatchEngine.PatchReport rep1 = AnchorPatchEngine.patch(
+                    src, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep1.success(), "Initial patch succeeded");
+            assertFalse(AnchorPatchEngine.isPatchInProgress(), "isPatchInProgress cleared after patch");
+
+            // Plant stale leftover file from a previous shaderpack version
+            Path staleFile = outDir.resolve("shaders/stale_leftover_from_old_version.glsl");
+            Files.writeString(staleFile, "// obsolete shader file\n");
+            assertTrue(Files.isRegularFile(staleFile), "Stale file planted before re-patch");
+
+            AnchorPatchEngine.PatchReport rep2 = AnchorPatchEngine.patch(
+                    src, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep2.success(), "Re-patch succeeded");
+            assertFalse(AnchorPatchEngine.isPatchInProgress(), "isPatchInProgress cleared after re-patch");
+            assertFalse(Files.exists(staleFile), "Atomic staging must delete stale leftover files on re-patch");
+            assertTrue(Files.isRegularFile(outDir.resolve("alb_manifest.json")), "Manifest present after atomic swap");
+            assertTrue(Files.isRegularFile(outDir.resolve("shaders/lib/lighting/mainLighting.glsl")), "Patched shader intact");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testAutoPatchCoordinatorAbortsVerifyAndAsyncOnManualSwitchOrDisable() throws Exception {
+        // Audit H-9: Player disabling shaders (K) or switching packs during VERIFYING_RELOAD or PATCHING_ASYNC
+        // must abort cleanly with ZERO false rollback, ZERO hijack, and ZERO false session ban.
+        Path tmp = Files.createTempDirectory("alb_h9_abort_test");
+        try {
+            Map<String, String> files = new LinkedHashMap<>();
+            files.put("shaders/shaders.properties", "a=1\n");
+            files.put("shaders/lib/lighting/mainLighting.glsl", """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+            files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
+            createZipPack(tmp.resolve("Comp_H9.zip"), files);
+
+            // Subtest A: Disable shaders (K) mid-VERIFYING_RELOAD -> abort cleanly, no rollback
+            {
+                final String[] configured = {"Comp_H9.zip"};
+                final int[] switchCalls = {0};
+                final boolean[] rollbackFired = {false};
+
+                AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                    @Override public boolean selectAndReloadShaderPack(String packName) {
+                        configured[0] = packName;
+                        switchCalls[0]++;
+                        return true;
+                    }
+                    @Override public boolean reloadShaderPack() { return true; }
+                    @Override public void invalidatePackCache() {}
+                    @Override public void onAutoRollback(String restored, String failed) { rollbackFired[0] = true; }
+                }, Runnable::run, 0, 3);
+
+                // Tick until entering VERIFYING_RELOAD
+                for (int t = 0; t < 4 && coord.getState() != AutoPatchCoordinator.State.VERIFYING_RELOAD; t++) {
+                    coord.tick(true, false, false, true, true, true, configured[0], configured[0], 10, true, null,
+                            AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                }
+                assertEquals(AutoPatchCoordinator.State.VERIFYING_RELOAD, coord.getState(), "Entered VERIFYING_RELOAD");
+                assertEquals(1, switchCalls[0], "Switched to patched pack once");
+
+                // Player presses K (disables shaders) during verify countdown
+                for (int t = 0; t < 5; t++) {
+                    coord.tick(true, false, false, true, false, false, "", configured[0], 0, false, null,
+                            AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                }
+                assertEquals(AutoPatchCoordinator.State.IDLE, coord.getState(), "Aborted VERIFYING_RELOAD to IDLE on disable");
+                assertFalse(rollbackFired[0], "No false rollback when player disables shaders");
+                assertEquals(1, switchCalls[0], "Did not re-enable/hijack shaders after player pressed K");
+            }
+
+            // Subtest B: Switch to another pack mid-VERIFYING_RELOAD -> abort cleanly, keep player's choice
+            {
+                final String[] configured = {"Comp_H9.zip"};
+                final int[] switchCalls = {0};
+                final boolean[] rollbackFired = {false};
+
+                AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                    @Override public boolean selectAndReloadShaderPack(String packName) {
+                        configured[0] = packName;
+                        switchCalls[0]++;
+                        return true;
+                    }
+                    @Override public boolean reloadShaderPack() { return true; }
+                    @Override public void invalidatePackCache() {}
+                    @Override public void onAutoRollback(String restored, String failed) { rollbackFired[0] = true; }
+                }, Runnable::run, 0, 3);
+
+                for (int t = 0; t < 4 && coord.getState() != AutoPatchCoordinator.State.VERIFYING_RELOAD; t++) {
+                    coord.tick(true, false, false, true, true, true, configured[0], configured[0], 20, true, null,
+                            AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                }
+                assertEquals(AutoPatchCoordinator.State.VERIFYING_RELOAD, coord.getState(), "Entered VERIFYING_RELOAD (B)");
+
+                // Player switches to DifferentPack.zip during verify countdown
+                configured[0] = "DifferentPack.zip";
+                for (int t = 0; t < 5; t++) {
+                    coord.tick(true, false, false, true, true, true, configured[0], configured[0], 21, true, null,
+                            AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                }
+                assertEquals(AutoPatchCoordinator.State.IDLE, coord.getState(), "Aborted VERIFYING_RELOAD on manual pack switch");
+                assertFalse(rollbackFired[0], "No false rollback on manual switch");
+                assertEquals("DifferentPack.zip", configured[0], "Player's manually selected pack preserved");
+            }
+
+            // Subtest C: Switch away mid-PATCHING_ASYNC -> do NOT hijack player's new pack when async finishes
+            {
+                final java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
+                final String[] configured = {"Comp_H9.zip"};
+                final int[] switchCalls = {0};
+
+                // Remove pre-existing patched dir so it runs async patch instead of fast-cache
+                deleteTree(tmp.resolve("Comp_H9" + ShaderPackDetector.PATCHED_SUFFIX));
+
+                AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                    @Override public boolean selectAndReloadShaderPack(String packName) {
+                        configured[0] = packName;
+                        switchCalls[0]++;
+                        return true;
+                    }
+                    @Override public boolean reloadShaderPack() { return true; }
+                    @Override public void invalidatePackCache() {}
+                }, queue::add, 0, 2);
+
+                // Trigger async patch (or async precheck -> patch)
+                for (int t = 0; t < 3 && coord.getState() != AutoPatchCoordinator.State.PATCHING_ASYNC; t++) {
+                    coord.tick(true, false, false, true, true, true, configured[0], configured[0], 30, true, null,
+                            AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                    // Drain any pre-patch async task if coordinator uses one, stopping once PATCHING_ASYNC starts
+                    while (!queue.isEmpty() && coord.getState() != AutoPatchCoordinator.State.PATCHING_ASYNC) {
+                        queue.poll().run();
+                    }
+                }
+                assertEquals(AutoPatchCoordinator.State.PATCHING_ASYNC, coord.getState(), "Entered PATCHING_ASYNC");
+
+                // Player switches away to AnotherPack.zip BEFORE async patch finishes
+                configured[0] = "AnotherPack.zip";
+                while (!queue.isEmpty()) {
+                    queue.poll().run();
+                }
+                coord.tick(true, false, false, true, true, true, configured[0], configured[0], 31, true, null,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+
+                assertEquals(0, switchCalls[0], "Must NOT hijack player's new pack when async patch completes");
+                assertEquals("AnotherPack.zip", configured[0], "Active pack stays on AnotherPack.zip");
+                assertEquals(AutoPatchCoordinator.State.IDLE, coord.getState(), "Returned cleanly to IDLE");
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testOptionalInjectRuleWithRequiresRuleSkippedWhenIncludeFails() throws Exception {
+        // Audit H-12: Optional *_inject with requiresRule must be skipped when its *_include rule fails
+        Path tmp = Files.createTempDirectory("alb_h12_requires_rule");
+        try {
+            Path src = tmp.resolve("SynthPack");
+            Files.createDirectories(src.resolve("shaders"));
+            Files.writeString(src.resolve("shaders/shaders.properties"), "a=1\n");
+            Files.writeString(src.resolve("shaders/composite.fsh"), """
+                    void main_renamed() {
+                        gl_FragData[0] = vec4(1.0);
+                    }
+                    """);
+
+            PatchRecipe recipe = PatchRecipe.fromJson("""
+                    {
+                      "packFamily": "synth",
+                      "displayName": "Synth",
+                      "uploadStage": "AFTER_SKY",
+                      "includesToCopy": ["alb_binding_gl.glsl"],
+                      "rules": [
+                        {
+                          "id": "opt_vol_include",
+                          "targetFiles": ["shaders/composite.fsh"],
+                          "optional": true,
+                          "guardMarker": "ALB_OPT_INC",
+                          "anchors": [{ "type": "REGEX", "pattern": "void\\\\s+main\\\\s*\\\\(\\\\)", "position": "BEFORE" }],
+                          "snippet": "// ALB_OPT_INC\\n#include \\"/lib/arcanelight/alb_binding_gl.glsl\\"\\n"
+                        },
+                        {
+                          "id": "opt_vol_inject",
+                          "requiresRule": "opt_vol_include",
+                          "targetFiles": ["shaders/composite.fsh"],
+                          "optional": true,
+                          "guardMarker": "ALB_OPT_INJ",
+                          "anchors": [{ "type": "LITERAL", "pattern": "gl_FragData[0] = vec4(1.0);", "position": "BEFORE" }],
+                          "snippet": "// ALB_OPT_INJ\\n// calls albEvaluateVolumetricScatter()\\n"
+                        }
+                      ]
+                    }
+                    """);
+
+            Path outDir = tmp.resolve("Out");
+            AnchorPatchEngine.PatchReport rep = AnchorPatchEngine.patch(
+                    src, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep.success(), "Optional rules failing cleanly still succeeds");
+            String patched = Files.readString(outDir.resolve("shaders/composite.fsh"));
+            assertFalse(patched.contains("ALB_OPT_INC"), "Include anchor did not match");
+            assertFalse(patched.contains("ALB_OPT_INJ"), "Dependent inject rule must be skipped when requiresRule failed");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testBraceBlockEndHandlesPreprocessorBranchBraces() throws Exception {
+        // Audit H-13: findBraceBlockSpan handles unbalanced '{' across mutually exclusive #ifdef / #else / #endif
+        Path tmp = Files.createTempDirectory("alb_h13_preproc_braces");
+        try {
+            Path src = tmp.resolve("PreprocPack");
+            Files.createDirectories(src.resolve("shaders"));
+            Files.writeString(src.resolve("shaders/shaders.properties"), "a=1\n");
+            Files.writeString(src.resolve("shaders/lighting.glsl"), """
+                    void DoLighting(inout vec4 color) {
+                    #ifdef A
+                        if (x) {
+                    #else
+                        if (y) {
+                    #endif
+                            color.rgb *= 1.0;
+                        }
+                    }
+                    void NextFunction() {
+                        color.rgb = vec3(0.0);
+                    }
+                    """);
+
+            PatchRecipe recipe = PatchRecipe.fromJson("""
+                    {
+                      "packFamily": "preproc",
+                      "displayName": "Preproc",
+                      "uploadStage": "AFTER_SKY",
+                      "includesToCopy": [],
+                      "rules": [
+                        {
+                          "id": "brace_end_inject",
+                          "targetFiles": ["shaders/lighting.glsl"],
+                          "optional": false,
+                          "guardMarker": "ALB_PREPROC_OK",
+                          "anchors": [{ "type": "BRACE_BLOCK_END", "pattern": "void\\\\s+DoLighting\\\\s*\\\\(", "position": "BEFORE" }],
+                          "snippet": "    // ALB_PREPROC_OK\\n"
+                        }
+                      ]
+                    }
+                    """);
+
+            Path outDir = tmp.resolve("Out");
+            AnchorPatchEngine.PatchReport rep = AnchorPatchEngine.patch(
+                    src, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep.success(), "BRACE_BLOCK_END must succeed despite #ifdef/#else duplicate open braces: " + rep.summaryError());
+            String patched = Files.readString(outDir.resolve("shaders/lighting.glsl"));
+            int injIdx = patched.indexOf("ALB_PREPROC_OK");
+            int nextFnIdx = patched.indexOf("void NextFunction()");
+            assertTrue(injIdx > 0 && injIdx < nextFnIdx,
+                    "Snippet must be injected inside DoLighting before NextFunction()");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testZipWithMacOsxBackslashesAndDoubleDotFilenamePatchesCleanly() throws Exception {
+        // Audits H-14 & L-7: ZIP with __MACOSX/, backslash separators, normal '..' filename, and real zip-slip '..' segment
+        Path tmp = Files.createTempDirectory("alb_h14_macos_zip");
+        try {
+            Map<String, String> entries = new LinkedHashMap<>();
+            // Put __MACOSX first to stress stripPrefix detection
+            entries.put("__MACOSX/MyComp/shaders/shaders.properties", "junk=1\n");
+            entries.put("__MACOSX/MyComp/shaders/lib/lighting/._mainLighting.glsl", "appledouble-junk\n");
+            entries.put("MyComp\\shaders\\shaders.properties", "profile.HIGH=1\n");
+            entries.put("MyComp\\shaders\\lib\\lighting\\mainLighting.glsl", """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        vec3 finalDiffuse = vec3(1.0);
+                        vec3 lightHighlight = vec3(0.0);
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+            entries.put("MyComp/shaders/lib/note..v2.glsl", "// legitimate filename containing double-dot\n");
+            entries.put("MyComp/shaders/../../evil_escape.txt", "blocked\n");
+
+            Path zip = createZipPack(tmp.resolve("MyComp_Mac.zip"), entries);
+            Path outDir = tmp.resolve("MyComp_Mac" + ShaderPackDetector.PATCHED_SUFFIX);
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("complementary");
+            AnchorPatchEngine.PatchReport rep = AnchorPatchEngine.patch(
+                    zip, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep.success(), "macOS + backslash ZIP must patch cleanly: " + rep.summaryError());
+            assertFalse(Files.exists(outDir.resolve("__MACOSX")), "No __MACOSX directory copied");
+            assertFalse(Files.exists(outDir.resolve("shaders/lib/lighting/._mainLighting.glsl")), "No AppleDouble ._ file copied");
+            assertTrue(Files.isRegularFile(outDir.resolve("shaders/lib/note..v2.glsl")),
+                    "Legitimate filename containing '..' inside segment must be preserved");
+            assertFalse(Files.exists(tmp.resolve("evil_escape.txt")), "Path traversal '..' segment blocked");
+            String mainLit = Files.readString(outDir.resolve("shaders/lib/lighting/mainLighting.glsl"));
+            assertTrue(mainLit.contains("ALB_COMP_FORWARD_PBR_V1"), "Backslash-separated mainLighting.glsl patched");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testCountActiveFragmentSamplersMultiDeclaratorAndIncludes() throws Exception {
+        // Audit M-4: Multi-declarators (sampler2D a, b;), layout qualifiers, and #included samplers
+        String multiSrc = """
+                uniform sampler2D a, b, c;
+                layout(binding = 0) uniform sampler2D d;
+                uniform sampler3D e, f;
+                """;
+        assertEquals(6, AnchorPatchEngine.countActiveFragmentSamplers(multiSrc),
+                "Multi-declarator & layout-qualified samplers counted accurately");
+
+        Path tmp = Files.createTempDirectory("alb_m4_include_samplers");
+        try {
+            Path src = tmp.resolve("Bliss_IncSamplers");
+            Files.createDirectories(src.resolve("shaders/dimensions"));
+            Files.createDirectories(src.resolve("shaders/lib"));
+            Files.writeString(src.resolve("shaders/lib/extra_samplers.glsl"),
+                    "uniform sampler2D extA, extB, extC, extD;\n");
+            StringBuilder comp1 = new StringBuilder("#version 120\n#include \"/lib/extra_samplers.glsl\"\n");
+            for (int i = 0; i < 12; i++) {
+                comp1.append("uniform sampler2D local").append(i).append(";\n");
+            }
+            comp1.append("void main() {\n    gl_FragData[0].rgb = (Indirect_lighting + Direct_lighting) * albedo;\n}\n");
+            Files.writeString(src.resolve("shaders/dimensions/composite1.fsh"), comp1.toString());
+
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("bliss");
+            AnchorPatchEngine.PatchReport rep = AnchorPatchEngine.patch(
+                    src, tmp.resolve("DryOut"), recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, true
+            );
+            assertTrue(rep.success(), "Dry-run patch succeeded");
+            int audited = rep.samplerAudit().getOrDefault("shaders/dimensions/composite1.fsh", 0);
+            assertEquals(18, audited, "12 local + 4 #included + 2 ALB samplers == 18");
+            assertTrue(rep.warnings().stream().anyMatch(w -> w.contains("16 GL 3.3/macOS limit")),
+                    "Sampler audit warns when local + #included + ALB > 16");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testApplyAnchorsSkipsCommentedOutCode() throws Exception {
+        // Audit M-5: Commented-out code matching an anchor regex must be skipped
+        Path tmp = Files.createTempDirectory("alb_m5_comments");
+        try {
+            Path src = tmp.resolve("Comp_Commented");
+            Files.createDirectories(src.resolve("shaders/lib/lighting"));
+            Files.writeString(src.resolve("shaders/shaders.properties"), "a=1\n");
+            Files.writeString(src.resolve("shaders/lib/lighting/mainLighting.glsl"), """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        // color.rgb *= finalDiffuse;
+                        /* color.rgb *= finalDiffuse; */
+                        vec3 finalDiffuse = vec3(1.0);
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+
+            Path outDir = tmp.resolve("Out");
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("complementary");
+            AnchorPatchEngine.PatchReport rep = AnchorPatchEngine.patch(
+                    src, outDir, recipe, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false
+            );
+            assertTrue(rep.success(), "Patch succeeded");
+            String patched = Files.readString(outDir.resolve("shaders/lib/lighting/mainLighting.glsl"));
+            int saveIdx = patched.indexOf("ALB_COMP_SAVE_ALBEDO_V1");
+            int realDefIdx = patched.indexOf("vec3 finalDiffuse = vec3(1.0);");
+            assertTrue(saveIdx > realDefIdx,
+                    "Save-albedo anchor must skip commented-out 'color.rgb *= finalDiffuse;' and inject before real line");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testBridgeSelfCheckZeroGlobalStrengthMarksAllFourFalse() {
+        // Audit M-7: When globalStrength == 0 (or ENABLED == false), ALL 4 subsystems must report false
+        PatchManifest m = new PatchManifest();
+        m.abiVersion = "1.3";
+        m.packFamily = "photon";
+        m.supportsTerrain = true;
+        m.supportsVolumetric = true;
+        m.hookedTerrainPbr = true;
+        m.hookedVoxelShadows = true;
+        m.hookedWaterReflections = true;
+        m.hookedVolumetricFog = true;
+
+        BridgeSelfCheck.Report off = BridgeSelfCheck.evaluate(
+                "photon_v1.4 + ArcaneLightBridge", m, true, true, true, false,
+                0.0f, 10, 1.0f, 1.0f, 4, true, true, LightBufferLayout.PackResult.EMPTY
+        );
+        assertFalse(off.magicLightOk(), "magicLightOk false when globalStrength == 0");
+        assertFalse(off.voxelShadowOk(), "voxelShadowOk false when globalStrength == 0");
+        assertFalse(off.waterReflectionOk(), "waterReflectionOk false when globalStrength == 0");
+        assertFalse(off.volumetricFogOk(), "volumetricFogOk false when globalStrength == 0");
+        assertFalse(off.allFourVisualSystemsOk(), "allFourVisualSystemsOk false when globalStrength == 0");
+    }
+
+    @UnitTest
+    public void testAutoPatchCoordinatorTextureSyntaxCacheInvalidationAndNoUpgradeLoop() throws Exception {
+        // Audit M-10: Fast-cache invalidates when textureSyntax changes; auto-upgrade doesn't loop on unknown source
+        Path tmp = Files.createTempDirectory("alb_m10_cache_upgrade");
+        try {
+            // Part A: textureSyntax change invalidates fast-cache
+            Map<String, String> bslFiles = new LinkedHashMap<>();
+            bslFiles.put("shaders/shaders.properties", "profile.HIGH=1\n");
+            bslFiles.put("shaders/lib/lighting/forwardLighting.glsl", """
+                    void GetLighting(inout vec3 albedo, out vec3 shadow, vec3 viewPos, vec3 worldPos, vec3 normal) {
+                        albedo *= max(sceneLighting, vec3(0.0));
+                        albedo *= vanillaDiffuse;
+                    }
+                    """);
+            Path bslZip = createZipPack(tmp.resolve("BSL_Syntax.zip"), bslFiles);
+            String patchedName = "BSL_Syntax" + ShaderPackDetector.PATCHED_SUFFIX;
+            Path patchedDir = tmp.resolve(patchedName);
+            PatchRecipe bslRecipe = PatchRecipe.loadBuiltin("bsl");
+            assertTrue(AnchorPatchEngine.patch(bslZip, patchedDir, bslRecipe,
+                    AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false).success(), "Pre-patched with CUSTOM_TEXTURE");
+            assertEquals("CUSTOM_TEXTURE", PatchManifest.readFromDirectory(patchedDir).textureSyntax, "Old syntax CUSTOM_TEXTURE");
+
+            final String[] activePack = {"BSL_Syntax.zip"};
+            final int[] switchCalls = {0};
+            AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) {
+                    activePack[0] = packName;
+                    switchCalls[0]++;
+                    return true;
+                }
+                @Override public boolean reloadShaderPack() { return true; }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 0, 1);
+
+            for (int t = 0; t < 8; t++) {
+                PatchManifest m = Files.isDirectory(tmp.resolve(activePack[0]))
+                        ? PatchManifest.readFromDirectory(tmp.resolve(activePack[0])) : null;
+                coord.tick(true, false, true, true, activePack[0], 100 + switchCalls[0], true, m,
+                        AnchorPatchEngine.TextureSyntax.TEXTURE_STAGE, null);
+            }
+            assertEquals(patchedName, activePack[0], "Switched to re-patched pack");
+            PatchManifest refreshed = PatchManifest.readFromDirectory(patchedDir);
+            assertNotNull(refreshed, "Refreshed manifest present");
+            assertEquals("TEXTURE_STAGE", refreshed.textureSyntax,
+                    "Fast-cache must invalidate and re-patch when textureSyntax changes");
+
+            // Part B: Auto-upgrade with unrecognized source ZIP must not loop infinitely
+            createZipPack(tmp.resolve("UnknownSrc.zip"), Map.of("shaders/unknown.fsh", "void main(){}\n"));
+            String oldPatched = "UnknownSrc" + ShaderPackDetector.PATCHED_SUFFIX;
+            Path oldDir = tmp.resolve(oldPatched);
+            Files.createDirectories(oldDir);
+            PatchManifest oldM = new PatchManifest();
+            oldM.abiVersion = "1.2";
+            oldM.packFamily = "unknown";
+            oldM.sourcePackName = "UnknownSrc.zip";
+            oldM.writeToDirectory(oldDir);
+
+            final int[] reloadCalls = {0};
+            AutoPatchCoordinator coordB = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) { return false; }
+                @Override public boolean reloadShaderPack() { reloadCalls[0]++; return true; }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 2, 1);
+
+            int settlingCount = 0;
+            for (int t = 0; t < 40; t++) {
+                coordB.tick(true, false, true, true, oldPatched, 500, true, oldM,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                if (coordB.getState() == AutoPatchCoordinator.State.SETTLING) {
+                    settlingCount++;
+                }
+            }
+            assertEquals(0, reloadCalls[0], "Never reloads unrecognized upgrade pack");
+            assertTrue(settlingCount <= 3, "Must stop retrying after first unrecognized detect (settlingCount=" + settlingCount + ")");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testActivePackDetectorSupportsNestedZipManifestAndMiniJsonStrictRfc8259() throws Exception {
+        // Audit L-7: ActivePackDetector supports nested */alb_manifest.json inside native .zip shaderpacks
+        Path tmp = Files.createTempDirectory("alb_l7_l9_test");
+        try {
+            PatchManifest nativeManifest = new PatchManifest();
+            nativeManifest.packFamily = "custom_native";
+            nativeManifest.abiVersion = "1.3";
+            nativeManifest.uploadStage = "AFTER_SKY";
+            createZipPack(tmp.resolve("NativeNested.zip"), Map.of(
+                    "NativeNested-main/alb_manifest.json", nativeManifest.toJson(),
+                    "NativeNested-main/shaders/shaders.properties", "a=1\n"
+            ));
+
+            ActivePackDetector det = new ActivePackDetector(tmp);
+            det.refreshIfChanged(true, "NativeNested.zip", 707);
+            assertTrue(det.isPatchedPackActive(), "Nested */alb_manifest.json inside native .zip must be detected");
+            assertEquals("custom_native", det.getActiveManifest().packFamily, "Parsed nested manifest family");
+        } finally {
+            deleteTree(tmp);
+        }
+
+        // Audit L-9: MiniJson enforces strict RFC 8259 numbers and recursion depth guard
+        String[] badJsonNumbers = {
+                "{\"packFamily\":\"x\",\"samplerAudit\":{\"a\":01}}",
+                "{\"packFamily\":\"x\",\"samplerAudit\":{\"a\":-}}",
+                "{\"packFamily\":\"x\",\"samplerAudit\":{\"a\":1.}}",
+                "{\"packFamily\":\"x\",\"samplerAudit\":{\"a\":1e}}",
+                "{\"packFamily\":\"x\",\"samplerAudit\":{\"a\":1e+}}"
+        };
+        for (String bad : badJsonNumbers) {
+            boolean threw = false;
+            try {
+                PatchManifest.fromJson(bad);
+            } catch (IllegalArgumentException ex) {
+                threw = true;
+            }
+            assertTrue(threw, "MiniJson must reject malformed RFC 8259 number: " + bad);
+        }
+
+        // Valid RFC 8259 numbers must still parse cleanly
+        PatchManifest validNum = PatchManifest.fromJson(
+                "{\"packFamily\":\"ok\",\"samplerAudit\":{\"z\":0,\"nz\":-0,\"i\":12,\"f\":0.5,\"e\":1e2}}"
+        );
+        assertNotNull(validNum, "Valid RFC 8259 JSON numbers parse cleanly");
+        assertEquals(12, validNum.samplerAudit.get("i").intValue(), "Valid integer parsed");
+
+        // Deeply nested JSON (> 128 levels) must fail cleanly with IllegalArgumentException (no StackOverflowError)
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 160; i++) deep.append("{\"a\":");
+        deep.append("1");
+        for (int i = 0; i < 160; i++) deep.append('}');
+        boolean threwDepth = false;
+        try {
+            PatchManifest.fromJson(deep.toString());
+        } catch (IllegalArgumentException ex) {
+            threwDepth = true;
+        }
+        assertTrue(threwDepth, "MiniJson must reject excessive nesting depth with IllegalArgumentException");
+    }
+
+    public static final class FakeIrisConfig {
+        public String packName;
+        public boolean enabled;
+        public String savedPackName;
+        public boolean savedEnabled;
+        public int saveCount = 0;
+
+        public FakeIrisConfig(String packName, boolean enabled) {
+            this.packName = packName;
+            this.enabled = enabled;
+            this.savedPackName = packName;
+            this.savedEnabled = enabled;
+        }
+
+        public java.util.Optional<String> getShaderPackName() {
+            return java.util.Optional.ofNullable(packName);
+        }
+
+        public boolean areShadersEnabled() {
+            return enabled;
+        }
+
+        public void setShaderPackName(String name) {
+            this.packName = name;
+        }
+
+        public void setShadersEnabled(boolean en) {
+            this.enabled = en;
+        }
+
+        public void save() {
+            this.savedPackName = this.packName;
+            this.savedEnabled = this.enabled;
+            this.saveCount++;
+        }
+    }
+
+    public static final class FakeIrisCore {
+        public static FakeIrisConfig activeConfig;
+
+        public static FakeIrisConfig getIrisConfig() {
+            return activeConfig;
+        }
+
+        public static void reload() {
+            throw new IllegalStateException("Simulated Iris reload() failure");
+        }
+    }
+
+    @UnitTest
+    public void testIrisOculusBridgeRollbackOnReloadFailure() throws Exception {
+        // Audit M-11: selectAndReloadShaderPack() must restore previous pack name & enabled flag if reload() throws,
+        // and onClientTick() must NOT bump fallbackEpoch every 20 ticks when getPipelineManager is unavailable.
+        FakeIrisCore.activeConfig = new FakeIrisConfig("OriginalPack.zip", false);
+
+        Class<?> bridgeCls = Class.forName(IrisOculusBridge.class.getName() + "$IrisOculusReflectionBridge");
+        var ctor = bridgeCls.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        ShaderPipelineBridge bridge = (ShaderPipelineBridge) ctor.newInstance();
+
+        var fApiPresent = bridgeCls.getDeclaredField("apiPresent");
+        fApiPresent.setAccessible(true);
+        fApiPresent.setBoolean(bridge, true);
+
+        var fCoreResolved = bridgeCls.getDeclaredField("coreResolved");
+        fCoreResolved.setAccessible(true);
+        fCoreResolved.setBoolean(bridge, true);
+
+        var fGetCfg = bridgeCls.getDeclaredField("getIrisConfigMethod");
+        fGetCfg.setAccessible(true);
+        fGetCfg.set(bridge, FakeIrisCore.class.getMethod("getIrisConfig"));
+
+        var fReload = bridgeCls.getDeclaredField("reloadMethod");
+        fReload.setAccessible(true);
+        fReload.set(bridge, FakeIrisCore.class.getMethod("reload"));
+
+        var fEpoch = bridgeCls.getDeclaredField("fallbackEpoch");
+        fEpoch.setAccessible(true);
+        int epochBefore = fEpoch.getInt(bridge);
+
+        boolean ok = bridge.selectAndReloadShaderPack("BrokenPack + ArcaneLightBridge");
+        assertFalse(ok, "selectAndReloadShaderPack returns false when reload() throws");
+        assertEquals("OriginalPack.zip", FakeIrisCore.activeConfig.savedPackName,
+                "Previous shader pack name restored & saved to disk after reload() failure");
+        assertFalse(FakeIrisCore.activeConfig.savedEnabled,
+                "Previous shadersEnabled flag restored & saved to disk after reload() failure");
+        assertEquals(2, FakeIrisCore.activeConfig.saveCount,
+                "Config saved once before reload and once during rollback");
+
+        // Verify onClientTick() does not spam fallbackEpoch increments
+        for (int t = 0; t < 60; t++) {
+            bridge.onClientTick();
+        }
+        assertEquals(epochBefore, fEpoch.getInt(bridge),
+                "onClientTick() must not periodically bump fallbackEpoch when getPipelineManager is null");
     }
 }

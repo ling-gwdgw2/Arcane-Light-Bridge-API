@@ -38,6 +38,7 @@ bool albTestMaskBit24(float maskVal, int bit) {
     return (int(maskVal) & (1 << bit)) != 0;
 }
 
+// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..31])
 bool albHasFeatureFlag(float flagsVal, int bitIndex) {
     return (int(flagsVal + 0.5) & (1 << bitIndex)) != 0;
 }
@@ -84,8 +85,13 @@ vec3 albProjectViewToScreen(vec3 viewPos, mat4 projMat) {
     vec4 clip = projMat * vec4(viewPos, 1.0);
     float invW = 1.0 / max(abs(clip.w), 1.0e-5);
     vec3 ndc = clip.xyz * invW;
-    // Vulkan NDC Y points downward; Z is [0..1] Reverse-Z (1.0 = near, 0.0 = far)
-    return vec3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+    // Guard against double-flipping when projMat already bakes Vulkan's Y-down sign (projMat[1][1] < 0.0).
+    // Z is [0..1] Reverse-Z (1.0 = near, 0.0 = far).
+    float uvY = 0.5 - ndc.y * 0.5;
+    if (projMat[1][1] < 0.0) {
+        uvY = ndc.y * 0.5 + 0.5;
+    }
+    return vec3(ndc.x * 0.5 + 0.5, uvY, ndc.z);
 }
 
 // Vulkan Reverse-Z depth [1.0 = near, 0.0 = far]: occluder has LARGER depth than marched ray.

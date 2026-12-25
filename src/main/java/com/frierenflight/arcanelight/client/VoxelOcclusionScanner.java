@@ -47,7 +47,8 @@ public final class VoxelOcclusionScanner {
     private int lastOriginY = Integer.MIN_VALUE;
     private int lastOriginZ = Integer.MIN_VALUE;
     private int refreshSliceCursor = 0;
-    private int lastRefreshFrame = -999;
+    private int lastScanFrame = -999;
+    private int lastSliceRefreshFrame = -999;
     private boolean hasValidGrid = false;
 
     public void reset() {
@@ -55,7 +56,8 @@ public final class VoxelOcclusionScanner {
         lastOriginY = Integer.MIN_VALUE;
         lastOriginZ = Integer.MIN_VALUE;
         refreshSliceCursor = 0;
-        lastRefreshFrame = -999;
+        lastScanFrame = -999;
+        lastSliceRefreshFrame = -999;
         hasValidGrid = false;
     }
 
@@ -208,7 +210,7 @@ public final class VoxelOcclusionScanner {
         int originZ = (int) Math.floor(camZ) - HALF_Z;
 
         boolean needFull = !hasValidGrid
-                || (frameCounter - lastRefreshFrame) >= 30
+                || (frameCounter - lastScanFrame) >= 30
                 || Math.abs(originX - lastOriginX) >= FULL_RESCAN_SHIFT_THRESHOLD
                 || Math.abs(originY - lastOriginY) >= FULL_RESCAN_SHIFT_THRESHOLD
                 || Math.abs(originZ - lastOriginZ) >= FULL_RESCAN_SHIFT_THRESHOLD;
@@ -219,7 +221,8 @@ public final class VoxelOcclusionScanner {
             lastOriginX = originX;
             lastOriginY = originY;
             lastOriginZ = originZ;
-            lastRefreshFrame = frameCounter;
+            lastScanFrame = frameCounter;
+            lastSliceRefreshFrame = frameCounter;
             refreshSliceCursor = 0;
             return commitDirectBuffer();
         }
@@ -227,6 +230,7 @@ public final class VoxelOcclusionScanner {
         int dx = originX - lastOriginX;
         int dy = originY - lastOriginY;
         int dz = originZ - lastOriginZ;
+        boolean dirty = false;
 
         if (dx != 0 || dy != 0 || dz != 0) {
             int newMaxX = originX + GRID_X;
@@ -269,16 +273,21 @@ public final class VoxelOcclusionScanner {
             lastOriginX = originX;
             lastOriginY = originY;
             lastOriginZ = originZ;
-            lastRefreshFrame = frameCounter;
-            return commitDirectBuffer();
+            dirty = true;
         }
 
-        // Camera stationary: time-slice dynamic block-edit refresh (1/8 of volume = 8 Y-layers every 2 frames)
-        if ((frameCounter - lastRefreshFrame) >= 2) {
+        // Time-slice dynamic block-edit refresh (1/8 of volume = 8 Y-layers every 2 frames),
+        // tracked independently of camera movement so continuous walking/Elytra never starves interior edits.
+        if ((frameCounter - lastSliceRefreshFrame) >= 2) {
             int sliceYStart = originY + (refreshSliceCursor << 3);
             refreshSliceCursor = (refreshSliceCursor + 1) & 7;
-            lastRefreshFrame = frameCounter;
+            lastSliceRefreshFrame = frameCounter;
             scanAndReplaceRegion(level, originX, originX + GRID_X, sliceYStart, sliceYStart + 8, originZ, originZ + GRID_Z);
+            dirty = true;
+        }
+
+        if (dirty) {
+            lastScanFrame = frameCounter;
             return commitDirectBuffer();
         }
 

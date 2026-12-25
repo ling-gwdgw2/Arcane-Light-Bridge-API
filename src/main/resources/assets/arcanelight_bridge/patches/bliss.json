@@ -47,7 +47,7 @@
         { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[0\\]\\.rgb\\s*=\\s*\\(Indirect_lighting", "position": "AFTER" },
         { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
       ],
-      "snippet": "        // ALB_BLISS_DEFERRED_PBR_V1\n        {\n            vec3 albGeoWorldN = normal;\n            if (dot(FlatNormals, FlatNormals) > 1.0e-5) {\n                albGeoWorldN = normalize(mat3(gbufferModelViewInverse) * FlatNormals);\n            }\n            vec3 albViewN = normalize(mat3(gbufferModelView) * albGeoWorldN);\n            float albRough = clamp(1.0 - SpecularTex.r, 0.05, 0.96);\n            float albMetal = step(0.90, SpecularTex.g);\n            vec3 albF0 = mix(vec3(max(0.04, SpecularTex.g)), albedo, albMetal);\n            vec3 albLit = albEvaluateDeferredPbrGeo(\n                feetPlayerPos, viewPos, normal, albGeoWorldN, albViewN,\n                max(albedo, vec3(0.03)), albRough, albF0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / RENDER_SCALE\n            );\n            gl_FragData[0].rgb += albLit;\n        }\n"
+      "snippet": "        // ALB_BLISS_DEFERRED_PBR_V1\n        {\n            vec3 albGeoWorldN = normal;\n            if (dot(FlatNormals, FlatNormals) > 1.0e-5) {\n                albGeoWorldN = normalize(mat3(gbufferModelViewInverse) * FlatNormals);\n            }\n            vec3 albViewN = normalize(mat3(gbufferModelView) * albGeoWorldN);\n            float albRough = clamp(1.0 - SpecularTex.r, 0.05, 0.96);\n            float albMetal = step(0.90, SpecularTex.g);\n            vec3 albF0 = mix(vec3(max(0.04, SpecularTex.g)), albedo, albMetal);\n            vec3 albLit = albEvaluateDeferredPbrGeoScaled(\n                feetPlayerPos, viewPos, normal, albGeoWorldN, albViewN,\n                max(albedo, vec3(0.03)), albRough, albF0, albMetal,\n                depthtex1, gbufferProjection, gbufferModelView, gl_FragCoord.xy / RENDER_SCALE, RENDER_SCALE\n            );\n            gl_FragData[0].rgb += albLit;\n        }\n"
     },
     {
       "id": "bliss_translucent_includes",
@@ -72,12 +72,13 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "bliss_translucent_includes",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_BLISS_TRANS_DIFF_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*vec3\\s+FinalColor\\s*=\\s*\\(Indirect_lighting\\s*\\+\\s*Direct_lighting\\)\\s*\\*\\s*Albedo\\s*;", "position": "AFTER" }
       ],
-      "snippet": "    // ALB_BLISS_TRANS_DIFF_V1\n    {\n        vec3 albTransWN = normalize(mat3(gbufferModelViewInverse) * normal);\n        FinalColor += albEvaluateForwardPbr(feetPlayerPos, albTransWN, max(Albedo, vec3(0.04)), 0.14, vec3(0.06), 0.0);\n    }\n"
+      "snippet": "    // ALB_BLISS_TRANS_DIFF_V1\n    {\n        vec3 albTransWN = normalize(mat3(gbufferModelViewInverse) * normal);\n        vec2 albTransUv = clamp((gl_FragCoord.xy * texelSize) / RENDER_SCALE, vec2(0.0), vec2(0.9999));\n        FinalColor += albEvaluateForwardPbrUv(feetPlayerPos, albTransWN, max(Albedo, vec3(0.04)), 0.14, vec3(0.06), 0.0, albTransUv);\n    }\n"
     },
     {
       "id": "bliss_translucent_reflection_inject",
@@ -87,6 +88,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "bliss_translucent_includes",
       "checkSamplerBudget": false,
       "guardMarker": "ALB_BLISS_TRANS_REFL_V1",
       "anchors": [
@@ -117,6 +119,7 @@
       ],
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
+      "requiresRule": "bliss_composite_volumetric_includes",
       "checkSamplerBudget": true,
       "guardMarker": "ALB_BLISS_VOLUMETRIC_V1",
       "anchors": [
@@ -124,7 +127,7 @@
         { "type": "REGEX", "pattern": "(?m)^\\s*gl_FragData\\[1\\]\\.rgb\\s*=\\s*clamp\\(color\\.rgb", "position": "BEFORE" },
         { "type": "BRACE_BLOCK_END", "pattern": "(?m)^\\s*void\\s+main\\s*\\(\\s*\\)", "position": "BEFORE" }
       ],
-      "snippet": "    // ALB_BLISS_VOLUMETRIC_V1\n    {\n        vec2 albVUv = gl_FragCoord.xy * texelSize;\n        float albVDepth = albSampleDepth(depthtex0, albVUv);\n        vec4 albVClip = vec4(albVUv * 2.0 - 1.0, min(albVDepth, 0.9999) * 2.0 - 1.0, 1.0);\n        vec4 albVViewH = gbufferProjectionInverse * albVClip;\n        vec3 albVView = albVViewH.xyz / max(abs(albVViewH.w), 1.0e-5);\n        float albSceneDist = 220.0;\n        if (albVDepth < 0.9999) albSceneDist = length(albVView);\n        vec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albVView));\n        color.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, albVUv);\n    }\n"
+      "snippet": "    // ALB_BLISS_VOLUMETRIC_V1\n    {\n        vec2 albVUv = gl_FragCoord.xy * texelSize;\n        vec2 albScreenUv = albVUv / RENDER_SCALE;\n        if (albScreenUv.x <= 1.0 && albScreenUv.y <= 1.0) {\n            float albVDepth = albSampleDepth(depthtex0, albVUv);\n            vec4 albVClip = vec4(albScreenUv * 2.0 - 1.0, min(albVDepth, 0.9999) * 2.0 - 1.0, 1.0);\n            vec4 albVViewH = gbufferProjectionInverse * albVClip;\n            vec3 albVView = albVViewH.xyz / max(abs(albVViewH.w), 1.0e-5);\n            float albSceneDist = 220.0;\n            if (albVDepth < 0.9999) albSceneDist = length(albVView);\n            vec3 albWorldRay = normalize(mat3(gbufferModelViewInverse) * normalize(albVView));\n            color.rgb += albEvaluateVolumetricScatterUv(albWorldRay, albSceneDist, 1.0, clamp(albScreenUv, vec2(0.0), vec2(0.9999)));\n        }\n    }\n"
     }
   ]
 }

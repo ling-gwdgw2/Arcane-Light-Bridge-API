@@ -165,7 +165,8 @@ public final class ArcaneLightApiTest {
         float normCore = fb.get((LightBufferLayout.CAPSULE_OFFSET + 4) * 4 + 3);
         float normVolShadow = fb.get((LightBufferLayout.CAPSULE_OFFSET + 5) * 4 + 3);
         assertEquals(0.45, normCore, 1e-4, "Standard capsule must encode positive coreRadius");
-        assertTrue(normVolShadow < 0.0f && normVolShadow > -0.01f, "Zero-vol non-shadow must encode -SIGN_EPSILON");
+        assertTrue(normVolShadow < -64.0f && normVolShadow > -64.01f,
+                "Zero-vol castShadow=false must encode -(SIGN_EPSILON + 64.0), got " + normVolShadow);
     }
 
     @UnitTest
@@ -750,5 +751,148 @@ public final class ArcaneLightApiTest {
             }
         }
         return new float[]{1.0f, steps};
+    }
+
+    @UnitTest
+    public void testPointIndex4PlusNeverStealsVolumetricBudgetFromCapsules() {
+        // Audit C-4: Points 0..3 have volWeight == 0, Points 4..6 have volWeight > 0 with higher priority than Capsules.
+        // Slot 246 only stores Point 0..3 vol weights, so Points 4..6 must NOT burn maxVolumetricLights quota!
+        LightStagingBuffer st = new LightStagingBuffer();
+        for (int i = 0; i < 4; i++) {
+            st.addPoint(i * 2.0, 1.0, -8.0, 12.0f, 1.0f, 1.0f, 1.0f, 1.5f, 0.3f, false, 0.0f, 1000.0 - i);
+        }
+        for (int i = 4; i < 7; i++) {
+            st.addPoint(i * 2.0, 1.0, -8.0, 12.0f, 1.0f, 0.8f, 0.4f, 1.5f, 0.3f, false, 1.2f, 800.0 - i);
+        }
+        for (int c = 0; c < 3; c++) {
+            st.addCapsule(c * 3.0, 0.0, -10.0, c * 3.0, 8.0, -10.0,
+                    16.0f, 0.35f, 0.4f, 0.7f, 1.0f, 2.0f, false, true, 1.1f, 500.0 - c);
+        }
+
+        ByteBuffer buf = LightBufferLayout.allocateReusableDirectBuffer();
+        FloatBuffer fb = buf.asFloatBuffer();
+        LightBufferLayout.PackConfig cfg = new LightBufferLayout.PackConfig(16, 8, 6, 3, 10, 1.0f, 1.0f, 1.0f);
+        LightBufferLayout.PackResult res = LightBufferLayout.packSoA(fb, st, cfg, null);
+
+        assertEquals(7, res.packedPointCount(), "All 7 points packed");
+        assertEquals(3, res.packedCapsuleCount(), "All 3 capsules packed");
+        assertEquals(3, res.volumetricLightCount(), "Exact rendered volumetric count == 3 capsules (none burned on points 4..6)");
+
+        // Slot 246 (top-4 point vol weights) must all be 0.0
+        int pv = LightBufferLayout.POINT_VOL_WEIGHTS_OFFSET * 4;
+        for (int i = 0; i < 4; i++) {
+            assertEquals(0.0, fb.get(pv + i), 1e-5, "Point " + i + " volumetric weight is 0");
+        }
+        // All 3 capsules must have their volumetric weight preserved (|c2.w| ~ 1.101)
+        for (int c = 0; c < 3; c++) {
+            float c2w = fb.get((LightBufferLayout.CAPSULE_OFFSET + c * 3 + 2) * 4 + 3);
+            assertTrue(c2w > 1.05f, "Capsule " + c + " received full volumetric grant, got " + c2w);
+        }
+    }
+
+    @UnitTest
+    public void testZeroMaxShadowLightsAndCastShadowFalseEncoding() {
+        // Audit H-5 Part A: maxShadowLights == 0 clears FEATURE_SECONDARY_VOXEL_TIER and sets secVoxelCap == 0
+        LightStagingBuffer st = new LightStagingBuffer();
+        st.addPoint(0, 1, -6, 14.0f, 1, 1, 1, 2.0f, 0.5f, true, 0.5f, 100.0);
+        st.addCapsule(1, 0, -8, 1, 6, -8, 16.0f, 0.3f, 0.5f, 0.8f, 1.0f, 2.0f, false, true, 0.8f, 90.0);
+
+        ByteBuffer buf = LightBufferLayout.allocateReusableDirectBuffer();
+        FloatBuffer fb = buf.asFloatBuffer();
+        LightBufferLayout.FramePackContext ctx = new LightBufferLayout.FramePackContext();
+        ctx.resetForFrame(0, 0, 0, 1, LightBufferLayout.VOXEL_MODE_TOROIDAL_Y8_64, 0, 0, 0, false, 0f, 0f, null, null);
+        ctx.enableSecondaryVoxelTier = true;
+        ctx.secondaryVoxelCap = 12;
+
+        LightBufferLayout.PackConfig zeroShadowCfg = new LightBufferLayout.PackConfig(16, 8, 0, 4, 10, 1.0f, 1.0f, 1.0f);
+        LightBufferLayout.PackResult resZero = LightBufferLayout.packSoA(fb, st, zeroShadowCfg, ctx);
+        assertEquals(0, resZero.shadowCasterCount(), "Zero shadow casters when maxShadowLights == 0");
+
+        int flagsZero = (int) (fb.get(LightBufferLayout.VOXEL_META1_OFFSET * 4 + 3) + 0.5f);
+        assertEquals(0, flagsZero & LightBufferLayout.FEATURE_SECONDARY_VOXEL_TIER,
+                "FEATURE_SECONDARY_VOXEL_TIER must be cleared when maxShadowLights == 0");
+        float secCapZero = fb.get(LightBufferLayout.VIEWPORT_META_OFFSET * 4 + 3);
+        assertEquals(0.0, secCapZero, 1e-5, "Slot 245.w secVoxelCap must be 0 when maxShadowLights == 0");
+
+        // Audit H-5 Part B: castShadow == false encodes with -64.0f offset distinctly from over-budget Tier-2 lights
+        st.clear();
+        st.addPoint(0, 1, -5, 12.0f, 1, 1, 1, 1.5f, 0.6f, true, 0.0f, 300.0);  // Tier-1 granted -> +0.6
+        st.addPoint(2, 1, -5, 12.0f, 1, 1, 1, 1.5f, 0.6f, true, 0.0f, 200.0);  // Over-budget Tier-2 eligible -> -0.6
+        st.addPoint(4, 1, -5, 12.0f, 1, 1, 1, 1.5f, 0.6f, false, 0.0f, 100.0); // castShadow=false -> -(0.6 + 64.0) = -64.6
+        st.addCapsule(0, 0, -8, 0, 5, -8, 14.0f, 0.3f, 1, 1, 1, 1.5f, false, true, 1.0f, 150.0);  // Over-budget Tier-2 -> -1.001
+        st.addCapsule(3, 0, -8, 3, 5, -8, 14.0f, 0.3f, 1, 1, 1, 1.5f, false, false, 1.0f, 120.0); // castShadow=false -> -65.001
+
+        LightBufferLayout.PackConfig oneShadowCfg = new LightBufferLayout.PackConfig(16, 8, 1, 4, 10, 1.0f, 1.0f, 1.0f);
+        LightBufferLayout.PackResult resOne = LightBufferLayout.packSoA(fb, st, oneShadowCfg, ctx);
+        assertEquals(1, resOne.shadowCasterCount(), "Exactly 1 Tier-1 shadow caster");
+
+        float pt0W = fb.get((LightBufferLayout.POINT_OFFSET + 1) * 4 + 3);
+        float pt1W = fb.get((LightBufferLayout.POINT_OFFSET + 3) * 4 + 3);
+        float pt2W = fb.get((LightBufferLayout.POINT_OFFSET + 5) * 4 + 3);
+        assertEquals(0.6, pt0W, 1e-3, "Point 0 Tier-1 shadow encodes +softR");
+        assertEquals(-0.6, pt1W, 1e-3, "Point 1 over-budget Tier-2 shadow encodes -softR (> -48)");
+        assertEquals(-64.6, pt2W, 1e-3, "Point 2 castShadow=false encodes -(softR + 64.0) (< -48)");
+
+        float cap0W = fb.get((LightBufferLayout.CAPSULE_OFFSET + 2) * 4 + 3);
+        float cap1W = fb.get((LightBufferLayout.CAPSULE_OFFSET + 5) * 4 + 3);
+        assertTrue(cap0W < -1.0f && cap0W > -2.0f, "Capsule 0 over-budget Tier-2 encodes -(volW + eps), got " + cap0W);
+        assertTrue(cap1W < -65.0f && cap1W > -65.01f, "Capsule 1 castShadow=false encodes -(volW + eps + 64.0), got " + cap1W);
+    }
+
+    @UnitTest
+    public void testBehindCameraSideOffsetLightKeptForForwardWaterReflection() {
+        // Audit M-15: Behind-camera light offset laterally (vx=30, vz=+11, maxR=10 -> distFromCam=31.95 > 24,
+        // but view-space depth behind camera is vz - maxR = 1.0 <= 2.2 * 10) must NOT be culled!
+        float aspect = 16.0f / 9.0f;
+        float near = 0.05f, far = 256.0f, f = 1.0f;
+        float[] proj = new float[16];
+        proj[0] = f / aspect;
+        proj[5] = f;
+        proj[10] = (far + near) / (near - far);
+        proj[11] = -1.0f;
+        proj[14] = (2.0f * far * near) / (near - far);
+
+        float[] mv = new float[16];
+        mv[0] = 1.0f; mv[5] = 1.0f; mv[10] = 1.0f; mv[15] = 1.0f;
+
+        LightStagingBuffer st = new LightStagingBuffer();
+        // Kept: side-offset behind camera within forward water reflection reach
+        st.addPoint(30.0, 0.0, 11.0, 10.0f, 0.3f, 0.8f, 1.0f, 2.0f, 0.4f, false, 0.0f, 200.0);
+        // Culled: strictly far behind camera plane (vz - maxR = 35 - 10 = 25 > 22)
+        st.addPoint(0.0, 0.0, 35.0, 10.0f, 1.0f, 1.0f, 1.0f, 2.0f, 0.4f, false, 0.0f, 150.0);
+        // Kept: side-offset behind-camera capsule beam within reflection reach
+        st.addCapsule(28.0, 2.0, 12.0, 32.0, 2.0, 14.0, 10.0f, 0.3f, 0.5f, 0.4f, 1.0f, 2.0f, false, false, 0.0f, 180.0);
+
+        ByteBuffer buf = LightBufferLayout.allocateReusableDirectBuffer();
+        FloatBuffer fb = buf.asFloatBuffer();
+        LightBufferLayout.FramePackContext ctx = new LightBufferLayout.FramePackContext();
+        ctx.resetForFrame(0, 0, 0, 1, LightBufferLayout.VOXEL_MODE_OFF, 0, 0, 0, true, 1f / 1920f, 1f / 1080f, mv, proj);
+        LightBufferLayout.PackResult res = LightBufferLayout.packSoA(fb, st, LightBufferLayout.PackConfig.DEFAULT, ctx);
+
+        assertEquals(1, res.packedPointCount(), "Side-offset behind-camera point kept for water reflection, far behind culled");
+        assertEquals(30.0, fb.get(LightBufferLayout.POINT_OFFSET * 4), 1e-3, "Kept point is the x=30 reflection light");
+        assertEquals(1, res.packedCapsuleCount(), "Side-offset behind-camera capsule kept for water reflection");
+    }
+
+    @UnitTest
+    public void testRegisterProviderDeduplicatesCleanly() {
+        // Audit L-6: Registering the same LightProvider twice must not duplicate callbacks
+        ArcaneLightApi.clearProviders();
+        try {
+            final int[] calls = {0};
+            LightProvider provider = (cx, cy, cz, pt, sink) -> calls[0]++;
+            ArcaneLightApi.registerProvider(provider);
+            ArcaneLightApi.registerProvider(provider);
+            ArcaneLightApi.registerProvider(provider);
+            assertEquals(1, ArcaneLightApi.providerCount(), "Duplicate provider registrations deduplicated");
+
+            ArcaneLightApi.collectAll(0, 0, 0, 0.5f, new LightCollectorSink() {
+                @Override public void addPoint(PointLightDesc light) {}
+                @Override public void addCapsule(CapsuleLightDesc light) {}
+            });
+            assertEquals(1, calls[0], "Deduplicated provider invoked strictly once");
+        } finally {
+            ArcaneLightApi.clearProviders();
+        }
     }
 }

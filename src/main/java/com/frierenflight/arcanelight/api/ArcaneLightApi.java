@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Aling7788565. All Rights Reserved.
 package com.frierenflight.arcanelight.api;
 
-import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -19,14 +18,14 @@ public final class ArcaneLightApi {
         LightBufferLayout.UploadStage getActiveUploadStage();
     }
 
-    private static final List<LightProvider> PROVIDERS = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<LightProvider> PROVIDERS = new CopyOnWriteArrayList<>();
     private static volatile StatusSource statusSource;
 
     private ArcaneLightApi() {}
 
     public static void registerProvider(LightProvider provider) {
-        if (provider != null && !PROVIDERS.contains(provider)) {
-            PROVIDERS.add(provider);
+        if (provider != null) {
+            PROVIDERS.addIfAbsent(provider);
         }
     }
 

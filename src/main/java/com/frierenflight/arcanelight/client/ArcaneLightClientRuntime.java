@@ -23,6 +23,7 @@ import net.minecraft.world.phys.Vec3;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * Central client runtime driving ABI v1.2 dual-stage GPU uploads ({@code AFTER_SKY} / {@code AFTER_BLOCK_ENTITIES}),
@@ -42,18 +43,40 @@ public final class ArcaneLightClientRuntime {
     private static ActivePackDetector packDetector;
     private static AutoPatchCoordinator autoPatchCoordinator;
     private static boolean initialized = false;
-    private static boolean startupReloadChecked = false;
-    private static volatile boolean pendingStartupReload = false;
     private static boolean lastUploadedEmpty = false;
     private static boolean warnedLegacyManifest = false;
+    private static Boolean lastUploadedVoxelAbi13 = null;
+    private static boolean wasConnectedToWorld = false;
+    private static boolean pendingDisconnectNotify = false;
     private static int frameCounter = 0;
     private static volatile LightBufferLayout.PackResult lastPackResult = LightBufferLayout.PackResult.EMPTY;
     private static volatile BridgeSelfCheck.Report lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
+
+    // Cached inputs for BridgeSelfCheck to avoid allocating a new Report 20x/sec when unchanged
+    private static boolean selfCheckDirty = true;
+    private static PatchManifest lastScManifest = null;
+    private static String lastScPackName = "";
+    private static int lastScPipeId = Integer.MIN_VALUE;
+    private static boolean lastScHealthy = false;
+    private static boolean lastScLightReady = false;
+    private static boolean lastScVoxelReady = false;
+    private static boolean lastScHalfFloat = false;
+    private static float lastScStrength = -1.0f;
+    private static int lastScShadowSteps = -1;
+    private static float lastScSpecScale = -1.0f;
+    private static float lastScVolScale = -1.0f;
+    private static int lastScMaxVol = -1;
+    private static boolean lastScMacroSkip = false;
+    private static boolean lastScSoftShadows = false;
+    private static int lastScPoints = -1;
+    private static int lastScCapsules = -1;
 
     private ArcaneLightClientRuntime() {}
 
     public static void initClient() {
         if (initialized) {
+            // Retry idempotent GL texture registration in case TextureManager was not yet ready earlier
+            BACKEND.registerEarly();
             return;
         }
         initialized = true;
@@ -66,8 +89,6 @@ public final class ArcaneLightClientRuntime {
                 BACKEND.registerEarly();
                 boolean ok = IrisOculusBridge.selectAndReloadShaderPack(packName);
                 if (ok) {
-                    startupReloadChecked = true;
-                    pendingStartupReload = false;
                     System.out.println("[ArcaneLightBridge] Switched Iris/Oculus active shader pack -> '" + packName + "'.");
                 }
                 return ok;
@@ -76,12 +97,7 @@ public final class ArcaneLightClientRuntime {
             @Override
             public boolean reloadShaderPack() {
                 BACKEND.registerEarly();
-                boolean ok = IrisOculusBridge.reloadShaderPack();
-                if (ok) {
-                    startupReloadChecked = true;
-                    pendingStartupReload = false;
-                }
-                return ok;
+                return IrisOculusBridge.reloadShaderPack();
             }
 
             @Override
@@ -193,23 +209,35 @@ public final class ArcaneLightClientRuntime {
     }
 
     public static boolean isNativeTerrainLightingActive() {
-        if (!isBridgeRunning() || !ArcaneLightConfig.isAutoHandoffTerrain()) {
+        if (!isBridgeRunning() || !ArcaneLightConfig.isAutoHandoffTerrain() || !BACKEND.isReady()) {
             return false;
         }
         PatchManifest m = packDetector.getActiveManifest();
-        return m != null && m.supportsTerrain && ArcaneLightConfig.getGlobalStrength() > 0.01f;
+        if (m == null || !m.supportsTerrain || ArcaneLightConfig.getGlobalStrength() <= 0.01f) {
+            return false;
+        }
+        boolean legacyUnrecorded = !m.isAbiV13OrNewer()
+                && (m.appliedRuleIds == null || m.appliedRuleIds.isEmpty())
+                && (m.patchedFiles == null || m.patchedFiles.isEmpty());
+        return m.hookedTerrainPbr || legacyUnrecorded;
     }
 
     public static boolean isNativeVolumetricScatterActive() {
-        if (!isBridgeRunning() || !ArcaneLightConfig.isAutoHandoffVolumetric()) {
+        if (!isBridgeRunning() || !ArcaneLightConfig.isAutoHandoffVolumetric() || !BACKEND.isReady()) {
             return false;
         }
         PatchManifest m = packDetector.getActiveManifest();
-        return m != null
-                && m.supportsVolumetric
-                && ArcaneLightConfig.getGlobalStrength() > 0.01f
-                && ArcaneLightConfig.getVolumetricScale() > 0.01f
-                && ArcaneLightConfig.getMaxVolumetricLights() > 0;
+        if (m == null
+                || !m.supportsVolumetric
+                || ArcaneLightConfig.getGlobalStrength() <= 0.01f
+                || ArcaneLightConfig.getVolumetricScale() <= 0.01f
+                || ArcaneLightConfig.getMaxVolumetricLights() <= 0) {
+            return false;
+        }
+        boolean legacyUnrecorded = !m.isAbiV13OrNewer()
+                && (m.appliedRuleIds == null || m.appliedRuleIds.isEmpty())
+                && (m.patchedFiles == null || m.patchedFiles.isEmpty());
+        return m.hookedVolumetricFog || legacyUnrecorded;
     }
 
     public static LightBufferLayout.UploadStage getUploadStage() {
@@ -237,25 +265,131 @@ public final class ArcaneLightClientRuntime {
     public static BridgeSelfCheck.Report runLiveSelfCheck() {
         PatchManifest m = packDetector != null ? packDetector.getActiveManifest() : null;
         String packName = packDetector != null ? packDetector.getCachedPackName() : "";
+        int pipeId = IrisOculusBridge.isShaderPackInUse() ? IrisOculusBridge.getPipelineIdentity() : 0;
         boolean healthy = m != null && IrisOculusBridge.isPipelineCompiledHealthy();
+        return evaluateAndCacheSelfCheck(packName, m, pipeId, healthy, true);
+    }
+
+    private static void refreshSelfCheckIfChanged(PatchManifest m, int pipeId, boolean healthy) {
+        String packName = packDetector != null ? packDetector.getCachedPackName() : "";
+        evaluateAndCacheSelfCheck(packName, m, pipeId, healthy, false);
+    }
+
+    private static BridgeSelfCheck.Report evaluateAndCacheSelfCheck(
+            String packName,
+            PatchManifest m,
+            int pipeId,
+            boolean healthy,
+            boolean force
+    ) {
+        if (m == null) {
+            lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
+            lastScManifest = null;
+            lastScPackName = "";
+            lastScPipeId = Integer.MIN_VALUE;
+            selfCheckDirty = false;
+            return lastSelfCheck;
+        }
+        boolean lightReady = BACKEND.isReady();
+        boolean voxelReady = BACKEND.isVoxelReady();
+        boolean halfFloat = BACKEND.isHalfFloatFallback();
+        float strength = ArcaneLightConfig.isEnabled() ? ArcaneLightConfig.getGlobalStrength() : 0.0f;
+        int shadowSteps = ArcaneLightConfig.getShadowSteps();
+        float specScale = ArcaneLightConfig.getSpecularScale();
+        float volScale = ArcaneLightConfig.getVolumetricScale();
+        int maxVol = ArcaneLightConfig.getMaxVolumetricLights();
+        boolean macroSkip = ArcaneLightConfig.isMacroVoxelSkipEnabled();
+        boolean softShadows = ArcaneLightConfig.isSoftVoxelShadowsEnabled();
+        LightBufferLayout.PackResult packRes = lastPackResult;
+        int pts = packRes != null ? packRes.packedPointCount() : 0;
+        int caps = packRes != null ? packRes.packedCapsuleCount() : 0;
+
+        if (!force && !selfCheckDirty
+                && lastScManifest == m
+                && Objects.equals(lastScPackName, packName)
+                && lastScPipeId == pipeId
+                && lastScHealthy == healthy
+                && lastScLightReady == lightReady
+                && lastScVoxelReady == voxelReady
+                && lastScHalfFloat == halfFloat
+                && Float.compare(lastScStrength, strength) == 0
+                && lastScShadowSteps == shadowSteps
+                && Float.compare(lastScSpecScale, specScale) == 0
+                && Float.compare(lastScVolScale, volScale) == 0
+                && lastScMaxVol == maxVol
+                && lastScMacroSkip == macroSkip
+                && lastScSoftShadows == softShadows
+                && lastScPoints == pts
+                && lastScCapsules == caps) {
+            return lastSelfCheck;
+        }
+
         BridgeSelfCheck.Report rep = BridgeSelfCheck.evaluate(
                 packName,
                 m,
                 healthy,
-                BACKEND.isReady(),
-                BACKEND.isVoxelReady(),
-                BACKEND.isHalfFloatFallback(),
-                ArcaneLightConfig.isEnabled() ? ArcaneLightConfig.getGlobalStrength() : 0.0f,
-                ArcaneLightConfig.getShadowSteps(),
-                ArcaneLightConfig.getSpecularScale(),
-                ArcaneLightConfig.getVolumetricScale(),
-                ArcaneLightConfig.getMaxVolumetricLights(),
-                ArcaneLightConfig.isMacroVoxelSkipEnabled(),
-                ArcaneLightConfig.isSoftVoxelShadowsEnabled(),
-                lastPackResult
+                lightReady,
+                voxelReady,
+                halfFloat,
+                strength,
+                shadowSteps,
+                specScale,
+                volScale,
+                maxVol,
+                macroSkip,
+                softShadows,
+                packRes
         );
         lastSelfCheck = rep;
+        lastScManifest = m;
+        lastScPackName = packName != null ? packName : "";
+        lastScPipeId = pipeId;
+        lastScHealthy = healthy;
+        lastScLightReady = lightReady;
+        lastScVoxelReady = voxelReady;
+        lastScHalfFloat = halfFloat;
+        lastScStrength = strength;
+        lastScShadowSteps = shadowSteps;
+        lastScSpecScale = specScale;
+        lastScVolScale = volScale;
+        lastScMaxVol = maxVol;
+        lastScMacroSkip = macroSkip;
+        lastScSoftShadows = softShadows;
+        lastScPoints = pts;
+        lastScCapsules = caps;
+        selfCheckDirty = false;
         return rep;
+    }
+
+    /**
+     * Single unified entry point for refreshing {@link ActivePackDetector} so {@code onClientTick()}
+     * and {@code onRenderStage(AFTER_SKY)} never steal pack-change notifications from one another.
+     */
+    private static void syncActiveShaderPackState(boolean active, String packName, int pipeId) {
+        if (packDetector == null) {
+            return;
+        }
+        int beforeChecks = packDetector.getDiskCheckCount();
+        boolean wasPatched = packDetector.isPatchedPackActive();
+        String prevPackName = packDetector.getCachedPackName();
+
+        packDetector.refreshIfChanged(active, packName, pipeId);
+
+        boolean changed = (packDetector.getDiskCheckCount() != beforeChecks)
+                || (wasPatched != packDetector.isPatchedPackActive())
+                || (!prevPackName.equals(packDetector.getCachedPackName()));
+        if (changed) {
+            lastUploadedEmpty = false;
+            warnedLegacyManifest = false;
+            lastUploadedVoxelAbi13 = null;
+            selfCheckDirty = true;
+            PatchManifest m = packDetector.getActiveManifest();
+            System.out.println("[ArcaneLightBridge] Shaderpack changed -> '"
+                    + (active && packName != null ? packName : "") + "' (patched="
+                    + (m != null)
+                    + (m != null ? ", family=" + m.packFamily + ", abi=" + m.abiVersion + ", stage=" + m.uploadStage : "")
+                    + ")");
+        }
     }
 
     public static boolean isLiveTestProbeActive() {
@@ -332,31 +466,30 @@ public final class ArcaneLightClientRuntime {
         }
 
         if (stage == LightBufferLayout.UploadStage.AFTER_SKY) {
-            int beforeChecks = packDetector.getDiskCheckCount();
             boolean active = IrisOculusBridge.isShaderPackInUse();
             String packName = active ? IrisOculusBridge.getActiveShaderPackName() : "";
             int pipeId = active ? IrisOculusBridge.getPipelineIdentity() : 0;
-            packDetector.refreshIfChanged(active, packName, pipeId);
-            if (packDetector.getDiskCheckCount() != beforeChecks) {
-                lastUploadedEmpty = false;
-                warnedLegacyManifest = false;
-                PatchManifest m = packDetector.getActiveManifest();
-                System.out.println("[ArcaneLightBridge] Shaderpack changed -> '" + packName + "' (patched="
-                        + (m != null)
-                        + (m != null ? ", family=" + m.packFamily + ", abi=" + m.abiVersion + ", stage=" + m.uploadStage : "")
-                        + ")");
-            }
-            // Fix Iris startup race safely: NEVER call Iris.reload() inside RenderLevelStageEvent (mid-frame).
-            if (!startupReloadChecked) {
-                startupReloadChecked = true;
-                if (active && packDetector.isPatchedPackActive()) {
-                    BACKEND.registerEarly();
-                    pendingStartupReload = true;
-                }
-            }
+            syncActiveShaderPackState(active, packName, pipeId);
         }
 
         if (!isBridgeRunning()) {
+            // C-1: Flush zeroed header once when disabled while a patched pack is active so lights never freeze on GPU
+            if (!lastUploadedEmpty
+                    && BACKEND.isReady()
+                    && packDetector.isPatchedPackActive()
+                    && IrisOculusBridge.isShaderPackInUse()) {
+                STAGING.clear();
+                FRAME_CTX.resetForFrame(
+                        0.0, 0.0, 0.0, ++frameCounter,
+                        LightBufferLayout.VOXEL_MODE_OFF, 0, 0, 0,
+                        false, 0.0f, 0.0f, null, null
+                );
+                LightBufferLayout.packSoA(
+                        REUSABLE_FLOAT_VIEW, STAGING, ArcaneLightConfig.toPackConfig(), FRAME_CTX
+                );
+                BACKEND.upload(REUSABLE_DIRECT_4KB);
+                lastUploadedEmpty = true;
+            }
             lastPackResult = LightBufferLayout.PackResult.EMPTY;
             return;
         }
@@ -419,9 +552,14 @@ public final class ArcaneLightClientRuntime {
         float voxelMode = LightBufferLayout.VOXEL_MODE_OFF;
         int origX = 0, origY = 0, origZ = 0;
         if (abiV12) {
+            boolean voxelAbiChanged = (lastUploadedVoxelAbi13 == null || lastUploadedVoxelAbi13.booleanValue() != abiV13);
+            if (voxelAbiChanged) {
+                VOXEL_SCANNER.reset();
+            }
             ByteBuffer voxelBuf = VOXEL_SCANNER.scanIfNeeded(mc.level, camPos.x, camPos.y, camPos.z, frameCounter);
             if (voxelBuf != null) {
                 BACKEND.uploadVoxelGrid(voxelBuf, abiV13);
+                lastUploadedVoxelAbi13 = abiV13;
             }
             if (VOXEL_SCANNER.hasValidGrid() && BACKEND.isVoxelReady()) {
                 voxelMode = LightBufferLayout.VOXEL_MODE_TOROIDAL_Y8_64;
@@ -466,19 +604,9 @@ public final class ArcaneLightClientRuntime {
         lastUploadedEmpty = (lastPackResult.packedPointCount() == 0 && lastPackResult.packedCapsuleCount() == 0);
     }
 
-    /** Executes deferred Iris/Oculus shader rebind, auto-patch coordinator, and live test probe ticks strictly between frames. */
+    /** Executes auto-patch coordinator, disconnect detection, and live test probe ticks strictly between frames. */
     public static void onClientTick() {
         IrisOculusBridge.onClientTick();
-        if (pendingStartupReload) {
-            pendingStartupReload = false;
-            if (IrisOculusBridge.isShaderPackInUse() && packDetector != null && packDetector.isPatchedPackActive()) {
-                BACKEND.registerEarly();
-                System.out.println("[ArcaneLightBridge] Rebinding startup patched pack '"
-                        + packDetector.getCachedPackName() + "' to live GL textures (between-frames tick)...");
-                invalidatePackCache();
-                IrisOculusBridge.reloadShaderPack();
-            }
-        }
 
         Minecraft mc = Minecraft.getInstance();
         boolean inWorld = mc != null && mc.level != null && mc.player != null;
@@ -487,6 +615,21 @@ public final class ArcaneLightClientRuntime {
                 && mc.level == null
                 && mc.getOverlay() == null
                 && mc.screen instanceof TitleScreen;
+
+        // L-2: Notify AutoPatchCoordinator only on true world/server disconnect (NOT Nether/End dimension switches)
+        boolean disconnected = (mc == null) || (mc.level == null && mc.getConnection() == null);
+        if (disconnected && (pendingDisconnectNotify || wasConnectedToWorld)) {
+            pendingDisconnectNotify = false;
+            wasConnectedToWorld = false;
+            lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
+            selfCheckDirty = true;
+            if (autoPatchCoordinator != null) {
+                autoPatchCoordinator.onLevelUnload();
+            }
+        } else if (inWorld) {
+            wasConnectedToWorld = true;
+            pendingDisconnectNotify = false;
+        }
 
         if (TEST_PROBE.isActive()) {
             LiveSceneTestProbe.ProbeSummary summary = TEST_PROBE.tickAndObserve(lastPackResult, BACKEND.isVoxelReady());
@@ -514,14 +657,10 @@ public final class ArcaneLightClientRuntime {
             PatchManifest manifest = null;
             boolean compiledHealthy = false;
             if (inWorld) {
-                packDetector.refreshIfChanged(shadersInUse, activePack, pipeId);
+                syncActiveShaderPackState(shadersInUse, activePack, pipeId);
                 compiledHealthy = shadersInUse && IrisOculusBridge.isPipelineCompiledHealthy();
                 manifest = packDetector.getActiveManifest();
-                if (manifest != null) {
-                    runLiveSelfCheck();
-                } else {
-                    lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
-                }
+                refreshSelfCheckIfChanged(manifest, pipeId, compiledHealthy);
             }
 
             autoPatchCoordinator.tick(
@@ -543,23 +682,38 @@ public final class ArcaneLightClientRuntime {
     }
 
     public static void onLevelUnload() {
-        pendingStartupReload = false;
         lastUploadedEmpty = false;
         warnedLegacyManifest = false;
+        lastUploadedVoxelAbi13 = null;
+        selfCheckDirty = true;
         TEST_PROBE.stop();
         STAGING.clear();
         VOXEL_SCANNER.reset();
         lastPackResult = LightBufferLayout.PackResult.EMPTY;
-        lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
-        if (autoPatchCoordinator != null) {
-            autoPatchCoordinator.onLevelUnload();
-        }
         BACKEND.release();
+
+        Minecraft mc = Minecraft.getInstance();
+        boolean stillConnected = mc != null && mc.getConnection() != null;
+        if (!stillConnected) {
+            wasConnectedToWorld = false;
+            pendingDisconnectNotify = false;
+            lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
+            if (autoPatchCoordinator != null) {
+                autoPatchCoordinator.onLevelUnload();
+            }
+        } else {
+            // Likely a dimension switch (Nether/End portal) or pre-disconnect clearLevel;
+            // defer AutoPatchCoordinator.onLevelUnload() until onClientTick confirms full disconnect.
+            pendingDisconnectNotify = true;
+        }
     }
 
     public static void invalidatePackCache() {
         lastUploadedEmpty = false;
         warnedLegacyManifest = false;
+        lastUploadedVoxelAbi13 = null;
+        selfCheckDirty = true;
+        VOXEL_SCANNER.reset();
         if (packDetector != null) {
             packDetector.invalidate();
         }

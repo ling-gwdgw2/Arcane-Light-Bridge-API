@@ -25,10 +25,10 @@ public final class GlLightBackend implements LightGpuBackend {
     public static final ResourceLocation VOXEL_TEXTURE_ID =
             ResourceLocation.fromNamespaceAndPath(MODID, VOXEL_TEX_PATH);
 
-    private AlbFloatDataTexture texture;
-    private AlbVoxelOcclusionTexture voxelTexture;
+    private volatile AlbFloatDataTexture texture;
+    private volatile AlbVoxelOcclusionTexture voxelTexture;
     private final ByteBuffer empty4Kb;
-    private boolean registered = false;
+    private volatile boolean registered = false;
 
     public GlLightBackend() {
         this.empty4Kb = LightBufferLayout.allocateReusableDirectBuffer();
@@ -39,7 +39,8 @@ public final class GlLightBackend implements LightGpuBackend {
 
     @Override
     public String backendName() {
-        if (texture != null && texture.isUsingHalfFloatFallback()) {
+        AlbFloatDataTexture tex = texture;
+        if (tex != null && tex.isUsingHalfFloatFallback()) {
             return "OpenGL 3.3 RGBA16F + PBO + Voxel64Y8";
         }
         return "OpenGL 3.3 RGBA32F + PBO + Voxel64Y8";
@@ -54,18 +55,17 @@ public final class GlLightBackend implements LightGpuBackend {
         if (mc == null || mc.getTextureManager() == null) {
             return;
         }
-        if (texture == null) {
-            texture = new AlbFloatDataTexture();
-        }
-        if (voxelTexture == null) {
-            voxelTexture = new AlbVoxelOcclusionTexture();
-        }
         Runnable doReg = () -> {
             if (!registered && mc.getTextureManager() != null) {
+                if (texture == null) {
+                    texture = new AlbFloatDataTexture();
+                }
+                if (voxelTexture == null) {
+                    voxelTexture = new AlbVoxelOcclusionTexture();
+                }
+                // TextureManager.register() already invokes loadTexture() -> tex.load()
                 mc.getTextureManager().register(LIGHT_TEXTURE_ID, texture);
                 mc.getTextureManager().register(VOXEL_TEXTURE_ID, voxelTexture);
-                texture.load(mc.getResourceManager());
-                voxelTexture.load(mc.getResourceManager());
                 registered = true;
             }
         };
@@ -81,8 +81,9 @@ public final class GlLightBackend implements LightGpuBackend {
         if (!registered) {
             registerEarly();
         }
-        if (texture != null && direct4KbBuffer != null) {
-            texture.upload(direct4KbBuffer);
+        AlbFloatDataTexture tex = texture;
+        if (tex != null && direct4KbBuffer != null) {
+            tex.upload(direct4KbBuffer);
         }
     }
 
@@ -91,30 +92,35 @@ public final class GlLightBackend implements LightGpuBackend {
         if (!registered) {
             registerEarly();
         }
-        if (voxelTexture != null && directVoxelBuffer != null) {
-            voxelTexture.upload(directVoxelBuffer, includeMacroRows);
+        AlbVoxelOcclusionTexture vtex = voxelTexture;
+        if (vtex != null && directVoxelBuffer != null) {
+            vtex.upload(directVoxelBuffer, includeMacroRows);
         }
     }
 
     @Override
     public boolean isReady() {
-        return registered && texture != null && texture.isAllocated();
+        AlbFloatDataTexture tex = texture;
+        return registered && tex != null && tex.isAllocated();
     }
 
     @Override
     public boolean isVoxelReady() {
-        return registered && voxelTexture != null && voxelTexture.isAllocated();
+        AlbVoxelOcclusionTexture vtex = voxelTexture;
+        return registered && vtex != null && vtex.isAllocated();
     }
 
     @Override
     public boolean isHalfFloatFallback() {
-        return texture != null && texture.isUsingHalfFloatFallback();
+        AlbFloatDataTexture tex = texture;
+        return tex != null && tex.isUsingHalfFloatFallback();
     }
 
     @Override
     public void release() {
-        if (texture != null) {
-            texture.upload(empty4Kb);
+        AlbFloatDataTexture tex = texture;
+        if (tex != null) {
+            tex.upload(empty4Kb);
         }
     }
 }
