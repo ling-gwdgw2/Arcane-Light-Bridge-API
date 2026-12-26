@@ -57,7 +57,7 @@
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
       "requiresRule": "solas_forward_include",
-      "checkSamplerBudget": false,
+      "checkSamplerBudget": true,
       "guardMarker": "ALB_SOLAS_WATER_REFLECT_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*getReflection\\s*\\(\\s*albedo\\s*,", "position": "AFTER" }

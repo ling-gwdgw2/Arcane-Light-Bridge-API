@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.test;
 
 import com.frierenflight.arcanelight.api.ArcaneLightApi;

@@ -72,7 +72,7 @@
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
       "requiresRule": "bsl_forward_include",
-      "checkSamplerBudget": false,
+      "checkSamplerBudget": true,
       "guardMarker": "ALB_BSL_WATER_REFLECT_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*albedo\\.rgb\\s*=\\s*mix\\s*\\(\\s*albedo\\.rgb\\s*,\\s*reflection\\.rgb\\s*,\\s*fresnel\\s*\\)\\s*;", "position": "BEFORE" }

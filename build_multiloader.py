@@ -2,10 +2,11 @@
 """
 Arcane Light Bridge — Zero-Gradle Multi-Loader Build & Verification Pipeline
 Targets:
+  - API-Only        (Java 17, major <= 61, pure Java zero-dependency public API + sources JAR)
   - NeoForge 1.21.1 (Java 21, major <= 65, Iris compatible)
   - Forge 1.20.1    (Java 17, major <= 61, SRG remapped via tiny-remapper, Oculus compatible)
 
-Copyright (c) 2026 Aling7788565. All Rights Reserved.
+Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 """
 import argparse
 import glob
@@ -20,7 +21,7 @@ import unittest
 import zipfile
 
 MOD_ID = 'arcanelight_bridge'
-MOD_VERSION = '1.0.0'
+MOD_VERSION = '1.1.0'
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Sibling Zoltraak repo used as optional shared dependency/remapper cache when local libs/ are absent
@@ -51,6 +52,12 @@ GLSL_INCLUDES = (
 PATCH_RECIPES = ('bliss', 'complementary', 'bsl', 'photon', 'solas', 'makeup')
 
 TARGET_SPECS = {
+    'api': {
+        'label': 'Public API-Only (Java 17)',
+        'jar_name': f'{MOD_ID}-api-{MOD_VERSION}.jar',
+        'sources_jar_name': f'{MOD_ID}-api-{MOD_VERSION}-sources.jar',
+        'max_major': 61,
+    },
     'neoforge': {
         'label': 'NeoForge 1.21.1',
         'jar_name': f'{MOD_ID}-neoforge-1.21.1-{MOD_VERSION}.jar',
@@ -225,14 +232,14 @@ def copy_legal_files(out_classes_dir):
             shutil.copy2(src, os.path.join(meta_dir, legal_name))
 
 
-def write_manifest_file(manifest_path):
+def write_manifest_file(manifest_path, title=MOD_ID):
     os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
     with open(manifest_path, 'w', encoding='utf-8', newline='\n') as mf:
         mf.write('Manifest-Version: 1.0\n')
-        mf.write(f'Implementation-Title: {MOD_ID}\n')
+        mf.write(f'Implementation-Title: {title}\n')
         mf.write(f'Implementation-Version: {MOD_VERSION}\n')
         mf.write('Implementation-Vendor: Aling7788565\n')
-        mf.write(f'Specification-Title: {MOD_ID}\n')
+        mf.write(f'Specification-Title: {title}\n')
         mf.write(f'Specification-Version: {MOD_VERSION}\n')
 
 
@@ -241,6 +248,83 @@ def clean_build():
     if os.path.exists(build_dir):
         shutil.rmtree(build_dir)
         print(f'[Clean] Removed build staging directory: {build_dir}')
+
+
+def build_api():
+    print('\n==================================================')
+    print('  BUILDING: ARCANE LIGHT BRIDGE (API-ONLY JAVA 17)')
+    print('==================================================')
+    api_src_dir = os.path.join(BASE_DIR, 'src', 'main', 'java', 'com', 'frierenflight', 'arcanelight', 'api')
+    java_files = collect_java_files(api_src_dir)
+    if not java_files:
+        print(f'[API FAIL] No Java files found in {api_src_dir}')
+        return False
+
+    out_dir = os.path.join(BASE_DIR, 'build', 'api', 'classes')
+    src_stage = os.path.join(BASE_DIR, 'build', 'api', 'sources')
+    for d in (out_dir, src_stage):
+        if os.path.exists(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+
+    print(f'[API] Compiling {len(java_files)} pure-Java API files with Java 17 (zero classpath deps)...')
+    res = subprocess.run(
+        [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none',
+         '-d', out_dir] + java_files,
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        print('[API FAIL] Compilation failed!')
+        print(res.stderr)
+        return False
+    print('[API SUCCESS] Pure-Java compilation completed!')
+
+    copy_legal_files(out_dir)
+    pom_src = os.path.join(BASE_DIR, 'pom.xml')
+    if os.path.isfile(pom_src):
+        maven_meta = os.path.join(out_dir, 'META-INF', 'maven', 'com.frierenflight', 'arcanelight-api')
+        os.makedirs(maven_meta, exist_ok=True)
+        shutil.copy2(pom_src, os.path.join(maven_meta, 'pom.xml'))
+        with open(os.path.join(maven_meta, 'pom.properties'), 'w', encoding='utf-8', newline='\n') as pf:
+            pf.write(f'groupId=com.frierenflight\nartifactId=arcanelight-api\nversion={MOD_VERSION}\n')
+
+    manifest_file = os.path.join(BASE_DIR, 'build', 'api', 'MANIFEST.MF')
+    write_manifest_file(manifest_file, title='arcanelight-api')
+    api_jar = os.path.join(BASE_DIR, TARGET_SPECS['api']['jar_name'])
+    if os.path.exists(api_jar):
+        os.remove(api_jar)
+    res_jar = subprocess.run(
+        [jar_path, '--create', '--file', api_jar, '--manifest', manifest_file, '-C', out_dir, '.'],
+        capture_output=True, text=True,
+    )
+    if res_jar.returncode != 0:
+        print('[API FAIL] API JAR packaging failed!')
+        print(res_jar.stderr)
+        return False
+
+    # Also build -sources.jar for IDE autocomplete and Javadoc inspection
+    dst_pkg = os.path.join(src_stage, 'com', 'frierenflight', 'arcanelight', 'api')
+    for jf in java_files:
+        rel = os.path.relpath(jf, api_src_dir)
+        dst_jf = os.path.join(dst_pkg, rel)
+        os.makedirs(os.path.dirname(dst_jf), exist_ok=True)
+        shutil.copy2(jf, dst_jf)
+    copy_legal_files(src_stage)
+    sources_jar = os.path.join(BASE_DIR, TARGET_SPECS['api']['sources_jar_name'])
+    if os.path.exists(sources_jar):
+        os.remove(sources_jar)
+    res_src = subprocess.run(
+        [jar_path, '--create', '--file', sources_jar, '--manifest', manifest_file, '-C', src_stage, '.'],
+        capture_output=True, text=True,
+    )
+    if res_src.returncode != 0:
+        print('[API FAIL] API sources JAR packaging failed!')
+        print(res_src.stderr)
+        return False
+
+    print(f'[API SUCCESS] Created: {api_jar} ({os.path.getsize(api_jar)} bytes)')
+    print(f'[API SUCCESS] Created: {sources_jar} ({os.path.getsize(sources_jar)} bytes)')
+    return True
 
 
 def build_neoforge():
@@ -365,7 +449,7 @@ def build_forge():
     staged_files = collect_java_files(stage_src)
     print(f'[Forge] Compiling {len(staged_files)} staged files ({trunk_count} trunk + {forge_count} forge) with Java 17...')
     res = subprocess.run(
-        [javac_path, '-encoding', 'UTF-8', '-source', '17', '-target', '17', '-proc:none',
+        [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none',
          '-cp', os.pathsep.join(cp_entries), '-d', out_dir] + staged_files,
         capture_output=True, text=True,
     )
@@ -520,7 +604,79 @@ def check_glsl_veil_and_spirv_safety(source, name):
     return issues
 
 
+def verify_api_jar():
+    spec = TARGET_SPECS['api']
+    jar_file = os.path.join(BASE_DIR, spec['jar_name'])
+    sources_jar = os.path.join(BASE_DIR, spec['sources_jar_name'])
+    print('\n==================================================')
+    print(f"  TESTING: {spec['label']} ({spec['jar_name']})")
+    print('==================================================')
+    rep = VerificationReport()
+    if not os.path.isfile(jar_file):
+        rep.check(False, '', f'API JAR not found: {jar_file}')
+        return False
+
+    with zipfile.ZipFile(jar_file, 'r') as z:
+        names = set(z.namelist())
+        print(f'Total entries: {len(names)}')
+
+        bad_majors = []
+        non_api_classes = []
+        api_leaks = []
+        forbidden_refs = (
+            b'net/minecraft/', b'com/mojang/', b'org/lwjgl/',
+            b'net/neoforged/', b'net/minecraftforge/', b'net/fabricmc/',
+        )
+        cls_count = 0
+        for n in names:
+            if not n.endswith('.class'):
+                continue
+            cls_count += 1
+            if not n.startswith('com/frierenflight/arcanelight/api/'):
+                non_api_classes.append(n)
+            raw = z.read(n)
+            if len(raw) >= 8:
+                major = struct.unpack('>H', raw[6:8])[0]
+                if major > spec['max_major']:
+                    bad_majors.append(f'{n}:major={major}')
+            for marker in forbidden_refs:
+                if marker in raw:
+                    api_leaks.append(f"{os.path.basename(n)}->{marker.decode('ascii')}")
+
+        rep.check(
+            cls_count >= 10 and not bad_majors and not non_api_classes,
+            f'API bytecode compliance: {cls_count} classes all <= Java 17 (major 61) strictly under com.frierenflight.arcanelight.api',
+            f'API bytecode issues: count={cls_count}, majors={bad_majors}, non_api={non_api_classes}',
+        )
+        rep.check(
+            not api_leaks,
+            'API zero-dependency purity: 0 MC/GL/VK/NeoForge/Forge/Fabric references',
+            f'API leaks: {api_leaks}',
+        )
+        lic_ok = 'LICENSE' in names and 'META-INF/LICENSE' in names and 'Apache License' in z.read('LICENSE').decode('utf-8', errors='replace')
+        notice_ok = 'NOTICE.txt' in names and 'META-INF/NOTICE.txt' in names and 'Aling7788565' in z.read('NOTICE.txt').decode('utf-8', errors='replace')
+        pom_ok = 'META-INF/maven/com.frierenflight/arcanelight-api/pom.xml' in names
+        mf_text = z.read('META-INF/MANIFEST.MF').decode('utf-8', errors='replace') if 'META-INF/MANIFEST.MF' in names else ''
+        mf_ok = 'Implementation-Title: arcanelight-api' in mf_text and 'Specification-Title: arcanelight-api' in mf_text
+        rep.check(lic_ok and notice_ok and pom_ok and mf_ok, 'API legal, manifest & Maven metadata: Apache-2.0 LICENSE, attribution NOTICE.txt, arcanelight-api MANIFEST, and pom.xml bundled', 'Missing or mismatched API legal/manifest/Maven metadata')
+        rep.check('logo.png' not in names, 'API JAR cleanliness: logo.png not leaked into API JAR', 'Unexpected logo.png leaked into API JAR')
+
+    src_ok = False
+    if os.path.isfile(sources_jar):
+        with zipfile.ZipFile(sources_jar, 'r') as sz:
+            snames = set(sz.namelist())
+            src_ok = (
+                any(n.endswith('ArcaneLightApi.java') for n in snames)
+                and 'META-INF/LICENSE' in snames
+                and 'logo.png' not in snames
+            )
+    rep.check(src_ok, f"API sources JAR verified ({spec['sources_jar_name']})", f'Missing or invalid API sources JAR: {sources_jar}')
+    return rep.all_passed
+
+
 def verify_jar(target_key):
+    if target_key == 'api':
+        return verify_api_jar()
     spec = TARGET_SPECS[target_key]
     jar_file = os.path.join(BASE_DIR, spec['jar_name'])
     print('\n==================================================')
@@ -554,7 +710,7 @@ def verify_jar(target_key):
             f'Bytecode errors: majors={bad_majors}, tests={test_leaks}',
         )
 
-        # 2. Manifest, LICENSE, NOTICE, SPI
+        # 2. Manifest, Logo, LICENSE, NOTICE, SPI
         mp = spec['manifest_path']
         m_ok = False
         if mp in names:
@@ -563,10 +719,14 @@ def verify_jar(target_key):
                 '${mod_version}' not in mc
                 and f'modId="{MOD_ID}"' in mc
                 and f'version="{MOD_VERSION}"' in mc
-                and 'All Rights Reserved' in mc
+                and 'license="Apache-2.0"' in mc
+                and 'logoFile="logo.png"' in mc
             )
-        rep.check(m_ok, f'Mod manifest ({mp}): modId={MOD_ID}, version={MOD_VERSION}, All Rights Reserved', f'Invalid manifest {mp}')
-        rep.check('LICENSE' in names and 'META-INF/LICENSE' in names, 'Bundled LICENSE at root and META-INF/', 'Missing LICENSE')
+        rep.check(m_ok, f'Mod manifest ({mp}): modId={MOD_ID}, version={MOD_VERSION}, Apache-2.0, logoFile="logo.png"', f'Invalid manifest {mp}')
+        logo_ok = 'logo.png' in names and z.read('logo.png').startswith(b'\x89PNG\r\n\x1a\n')
+        rep.check(logo_ok, 'Bundled mod icon: logo.png (valid PNG) verified at JAR root', 'Missing or invalid logo.png at JAR root')
+        lic_ok = 'LICENSE' in names and 'META-INF/LICENSE' in names and 'Apache License' in z.read('LICENSE').decode('utf-8', errors='replace')
+        rep.check(lic_ok, 'Bundled Apache-2.0 LICENSE at root and META-INF/', 'Missing or non-Apache-2.0 LICENSE')
         rep.check('NOTICE.txt' in names and 'META-INF/NOTICE.txt' in names, 'Bundled NOTICE.txt at root and META-INF/', 'Missing NOTICE.txt')
 
         spi_file = 'META-INF/services/com.frierenflight.arcanelight.platform.IPlatformHelper'
@@ -605,7 +765,9 @@ def verify_jar(target_key):
                 vk_bind = src
         for fn in (
             'albFetchVec4', 'albFetchVoxelSlabByte', 'albFetchMacroSlabByte', 'albTestByteBit', 'albTestMaskBit24',
-            'albHasFeatureFlag', 'albFetchTileMask', 'albFetchVoxelToroidal', 'albFetchVoxel',
+            'albHasFeatureFlag', 'albFetchTileMask', 'albFetchExtTileMask',
+            'albFetchXzGridMask0', 'albFetchXzGridMask1',
+            'albFetchVoxelToroidal', 'albFetchVoxel',
             'albSampleDepth', 'albLinearizeDepth', 'albProjectViewToScreen', 'albIsDepthOccluded',
         ):
             if fn not in gl_bind or fn not in vk_bind:
@@ -818,7 +980,7 @@ def run_java_unit_tests():
 def main():
     parser = argparse.ArgumentParser(description='Arcane Light Bridge Multi-Loader Builder & Verifier')
     parser.add_argument('--clean', action='store_true')
-    parser.add_argument('--target', choices=('neoforge', 'forge', 'all'), default=None)
+    parser.add_argument('--target', choices=('api', 'neoforge', 'forge', 'all'), default=None)
     parser.add_argument('--verify', action='store_true')
     parser.add_argument('--test', action='store_true')
     parser.add_argument('--unit-test', action='store_true')
@@ -834,17 +996,22 @@ def main():
     ok = True
     targets = []
     if args.target == 'all':
-        targets = ['neoforge', 'forge']
+        targets = ['api', 'neoforge', 'forge']
     elif args.target:
         targets = [args.target]
 
     for t in targets:
-        built = build_neoforge() if t == 'neoforge' else build_forge()
+        if t == 'api':
+            built = build_api()
+        elif t == 'neoforge':
+            built = build_neoforge()
+        else:
+            built = build_forge()
         if not built:
             sys.exit(1)
 
     if args.verify or args.test:
-        check_targets = targets if targets else ['neoforge', 'forge']
+        check_targets = targets if targets else ['api', 'neoforge', 'forge']
         for t in check_targets:
             if not verify_jar(t):
                 ok = False

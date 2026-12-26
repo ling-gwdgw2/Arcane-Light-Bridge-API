@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.patcher;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
@@ -19,12 +19,12 @@ import java.util.Map;
 public final class PatchManifest {
 
     public static final String FILE_NAME = "alb_manifest.json";
-    public static final String CURRENT_BRIDGE_VERSION = "1.0.0";
-    public static final String CURRENT_ABI_VERSION = LightBufferLayout.ABI_VERSION; // "1.3"
+    public static final String CURRENT_BRIDGE_VERSION = "1.1.0";
+    public static final String CURRENT_ABI_VERSION = LightBufferLayout.ABI_VERSION; // "2.0"
     public static final String PROPERTIES_MARKER = "# ARCANE_LIGHT_BRIDGE_V1";
 
     public String bridgeVersion = CURRENT_BRIDGE_VERSION;
-    /** GPU ABI version used when generating the shader pack ("1.1", "1.2", or "1.3"). */
+    /** GPU ABI version used when generating the shader pack ("1.1", "1.2", "1.3", or "2.0"). */
     public String abiVersion = CURRENT_ABI_VERSION;
     public String packFamily = "unknown";
     public String sourcePackName = "";
@@ -63,6 +63,14 @@ public final class PatchManifest {
      */
     public boolean isAbiV13OrNewer() {
         return compareVersion(abiVersion, 1, 3) >= 0;
+    }
+
+    /**
+     * Returns {@code true} if this shader pack was patched for ABI v2.0+ (supporting 64x8 8 KB
+     * buffer, Spot &amp; Area/Ring lights, 8x6 Extended Tiles, and 6x6 World-XZ Reflection Grid).
+     */
+    public boolean isAbiV20OrNewer() {
+        return compareVersion(abiVersion, 2, 0) >= 0;
     }
 
     private static int compareVersion(String ver, int reqMajor, int reqMinor) {

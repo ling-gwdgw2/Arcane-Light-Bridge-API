@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.api;
 
 /**
@@ -22,6 +22,7 @@ public record PointLightDesc(
     public boolean isActive() {
         return Float.isFinite(radius) && radius > 0.05f
                 && Float.isFinite(intensity) && intensity > 1.0e-4f
-                && Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
+                && Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
+                && LightStagingBuffer.hasVisibleColor(r, g, b);
     }
 }

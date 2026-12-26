@@ -1,15 +1,21 @@
-================================================================================
-Arcane Light Bridge (NeoForge 1.21.1 & Forge 1.20.1)
-Copyright (c) 2026 Aling7788565. All Rights Reserved.
-================================================================================
+Arcane Light Bridge (arcanelight_bridge)
+Copyright 2026 Aling7788565
 
+This product includes software developed by Aling7788565
+(https://github.com/ling-gwdgw2/Arcane-Light-Bridge-API).
+
+Licensed under the Apache License, Version 2.0 (the "License").
+Redistributions and derivative works must retain this attribution notice
+in accordance with Section 4(d) of the Apache License, Version 2.0.
+
+--------------------------------------------------------------------------------
 1. CLEAN-ROOM & ZERO SHADER PACK REDISTRIBUTION STATEMENT
----------------------------------------------------------
+--------------------------------------------------------------------------------
 Arcane Light Bridge is an original clean-room client lighting bridge and local
 anchor-based shader patcher authored by Aling7788565.
 
-- ZERO third-party shader pack code (Complementary Shaders, Bliss Shaders,
-  Chocapic13, BSL, or any other pack) is bundled or redistributed in this mod.
+- ZERO third-party shader pack code (Bliss, Complementary, BSL, Photon, Solas,
+  MakeUp - Ultra Fast, or any other pack) is bundled or redistributed in this mod.
 - Users download unmodified official shader packs directly from their respective
   authors. The local patcher writes a separate `<PackName> + ArcaneLightBridge`
   directory locally without modifying original `.zip` archives.
@@ -17,12 +23,16 @@ anchor-based shader patcher authored by Aling7788565.
   `alb_eval_pbr.glsl`, `alb_volumetric.glsl`) and Java source code are original
   clean-room implementations.
 
+--------------------------------------------------------------------------------
 2. ECOSYSTEM ACKNOWLEDGMENTS
-----------------------------
+--------------------------------------------------------------------------------
 - Iris Shaders & Oculus (Shader pipeline runtime)
-- Complementary Shaders by EminGT (Supported local patch target; download separately)
 - Bliss Shaders by X0nk (Supported local patch target; download separately)
+- Complementary Shaders by EminGT (Supported local patch target; download separately)
+- BSL Shaders by Capt Tatsu (Supported local patch target; download separately)
+- Photon Shaders by sixthsurge (Supported local patch target; download separately)
+- Solas Shaders by Septonious (Supported local patch target; download separately)
+- MakeUp - Ultra Fast by XavierFST (Supported local patch target; download separately)
 - Zoltraak: Cinematic Edition by Aling7788565 (Optional soft-depend light provider)
 - NeoForge Team & Minecraft Forge
 - Minecraft (c) Mojang AB / Microsoft Corporation
-================================================================================

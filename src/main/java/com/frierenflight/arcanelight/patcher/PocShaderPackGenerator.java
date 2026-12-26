@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.patcher;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
@@ -11,14 +11,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Milestone 0 Proof-of-Concept Diagnostic Shader Pack Generator (100% clean-room).
+ * Milestone 0 Proof-of-Concept Diagnostic Shader Pack Generator (100% clean-room, ABI v2.0).
  *
  * <p>Generates a tiny standalone shader pack ({@code ArcaneLightBridge_PoC_Test}) inside
  * {@code .minecraft/shaderpacks/} to visually verify on both Iris 1.21.1 and Oculus 1.20.1:
  * <ul>
- *   <li>Live {@code GL_RGBA32F} {@code albLightTex} resolution via {@code TextureManager}</li>
- *   <li>Header magic verification ({@code h0.x == 1001.0}: GREEN bar = PASS, RED bar = MISMATCH)</li>
- *   <li>Live active Point Light (CYAN bar) &amp; Capsule Light (MAGENTA bar) counts</li>
+ *   <li>Live {@code 64x8 GL_RGBA32F} {@code albLightTex} resolution via {@code TextureManager}</li>
+ *   <li>Header magic &amp; ABI v2.0 verification ({@code h0.x == 1001.0 && h2.x >= 1.5}: GREEN = ABI v2.0 PASS, YELLOW = v1.x, RED = MISMATCH)</li>
+ *   <li>Live active Point (CYAN), Spot (GOLD), Capsule (MAGENTA), &amp; Area/Ring (BLUE-VIOLET) counts</li>
  *   <li>Per-frame {@code frameMod64} heartbeat pulse + {@code F3+T} Resource Reload survival</li>
  * </ul>
  */
@@ -45,27 +45,60 @@ public final class PocShaderPackGenerator {
                 vec3 color = texture(colortex0, texcoord).rgb;
                 vec4 h0 = albFetchVec4(0);
                 vec4 h1 = albFetchVec4(1);
+                vec4 h2 = albFetchVec4(247);
 
-                // Top-left compact HUD badge (18% width x 7% height)
-                if (texcoord.x < 0.18 && texcoord.y > 0.93) {
-                    vec2 local = vec2(texcoord.x / 0.18, (texcoord.y - 0.93) / 0.07);
+                // Top-left compact HUD badge (20% width x 8% height)
+                if (texcoord.x < 0.20 && texcoord.y > 0.92) {
+                    vec2 local = vec2(texcoord.x / 0.20, (texcoord.y - 0.92) / 0.08);
                     bool magicOk = abs(h0.x - 1001.0) < 0.5;
+                    bool abiV2Ok = magicOk && (h2.x >= 1.5) && (textureSize(albLightTex, 0).y >= 8);
                     vec3 badge = vec3(0.05, 0.06, 0.09);
 
-                    // Top stripe: GREEN = RGBA32F magic 1001.0 verified, RED = TextureManager binding mismatch
+                    // Top stripe: GREEN = ABI v2.0 (64x8) verified, YELLOW = legacy v1.x, RED = binding mismatch
                     if (local.y > 0.68) {
-                        badge = magicOk ? vec3(0.10, 0.92, 0.32) : vec3(0.96, 0.12, 0.12);
+                        if (abiV2Ok) {
+                            badge = vec3(0.10, 0.92, 0.32);
+                        } else if (magicOk) {
+                            badge = vec3(0.95, 0.80, 0.14);
+                        } else {
+                            badge = vec3(0.96, 0.12, 0.12);
+                        }
                     } else if (local.y > 0.36) {
-                        // Middle stripe: CYAN bar = active Point Lights / 16
-                        float ptFrac = clamp(h0.y / 16.0, 0.0, 1.0);
-                        badge = local.x <= ptFrac ? vec3(0.18, 0.85, 1.0) : vec3(0.08, 0.12, 0.16);
+                        // Middle stripe: left half = CYAN Point Lights (/16), right half = GOLD Spot Lights (/8)
+                        if (local.x < 0.50) {
+                            float ptFrac = clamp(h0.y / 16.0, 0.0, 1.0);
+                            if (ptFrac > 0.001 && (local.x * 2.0) < ptFrac) {
+                                badge = vec3(0.18, 0.85, 1.0);
+                            } else {
+                                badge = vec3(0.08, 0.12, 0.16);
+                            }
+                        } else {
+                            float spFrac = clamp(h2.y / 8.0, 0.0, 1.0);
+                            if (spFrac > 0.001 && ((local.x - 0.50) * 2.0) < spFrac) {
+                                badge = vec3(1.0, 0.78, 0.24);
+                            } else {
+                                badge = vec3(0.16, 0.13, 0.08);
+                            }
+                        }
                     } else {
-                        // Bottom stripe: MAGENTA bar = active Capsule Lights / 8 + right heartbeat pulse
-                        float capFrac = clamp(h0.z / 8.0, 0.0, 1.0);
-                        badge = local.x <= capFrac ? vec3(0.92, 0.24, 1.0) : vec3(0.12, 0.08, 0.14);
+                        // Bottom stripe: left = MAGENTA Capsules (/8), mid = VIOLET Area/Rings (/8), right = heartbeat
                         if (local.x > 0.90) {
                             float pulse = 0.25 + 0.75 * fract(h1.w / 64.0);
                             badge = vec3(pulse);
+                        } else if (local.x < 0.45) {
+                            float capFrac = clamp(h0.z / 8.0, 0.0, 1.0);
+                            if (capFrac > 0.001 && (local.x / 0.45) < capFrac) {
+                                badge = vec3(0.92, 0.24, 1.0);
+                            } else {
+                                badge = vec3(0.12, 0.08, 0.14);
+                            }
+                        } else {
+                            float arFrac = clamp(h2.z / 8.0, 0.0, 1.0);
+                            if (arFrac > 0.001 && ((local.x - 0.45) / 0.45) < arFrac) {
+                                badge = vec3(0.45, 0.58, 1.0);
+                            } else {
+                                badge = vec3(0.08, 0.10, 0.16);
+                            }
                         }
                     }
                     color = mix(color, badge, 0.86);

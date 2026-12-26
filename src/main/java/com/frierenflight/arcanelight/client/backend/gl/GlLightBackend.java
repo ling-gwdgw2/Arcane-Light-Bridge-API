@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.client.backend.gl;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
@@ -11,8 +11,8 @@ import java.nio.ByteBuffer;
 
 /**
  * OpenGL 3.3+ GPU backend for Iris (NeoForge 1.21.1), Oculus (Forge 1.20.1), and macOS.
- * Registers BOTH {@link AlbFloatDataTexture} ({@code arcanelight_bridge:dynamic/light_data})
- * and {@link AlbVoxelOcclusionTexture} ({@code arcanelight_bridge:dynamic/voxel_data}) into
+ * Registers BOTH {@link AlbFloatDataTexture} ({@code arcanelight_bridge:dynamic/light_data}, 64x8 ABI v2.0 / 64x4 legacy)
+ * and {@link AlbVoxelOcclusionTexture} ({@code arcanelight_bridge:dynamic/voxel_data}, 256x130 R8) into
  * Minecraft's {@code TextureManager} with double-buffered PBO uploads.
  */
 public final class GlLightBackend implements LightGpuBackend {
@@ -27,14 +27,9 @@ public final class GlLightBackend implements LightGpuBackend {
 
     private volatile AlbFloatDataTexture texture;
     private volatile AlbVoxelOcclusionTexture voxelTexture;
-    private final ByteBuffer empty4Kb;
     private volatile boolean registered = false;
 
     public GlLightBackend() {
-        this.empty4Kb = LightBufferLayout.allocateReusableDirectBuffer();
-        LightBufferLayout.pack(
-                this.empty4Kb, null, null, 0.0, 0.0, 0.0, 0, LightBufferLayout.PackConfig.DEFAULT, false
-        );
     }
 
     @Override
@@ -69,7 +64,7 @@ public final class GlLightBackend implements LightGpuBackend {
                 registered = true;
             }
         };
-        if (RenderSystem.isOnRenderThreadOrInit()) {
+        if (RenderSystem.isOnRenderThread()) {
             doReg.run();
         } else {
             RenderSystem.recordRenderCall(doReg::run);
@@ -77,13 +72,19 @@ public final class GlLightBackend implements LightGpuBackend {
     }
 
     @Override
-    public void upload(ByteBuffer direct4KbBuffer) {
+    public void upload(ByteBuffer directBuffer) {
+        boolean isV20 = directBuffer != null && directBuffer.capacity() >= LightBufferLayout.TOTAL_BYTE_SIZE;
+        upload(directBuffer, isV20);
+    }
+
+    @Override
+    public void upload(ByteBuffer directBuffer, boolean abiV20) {
         if (!registered) {
             registerEarly();
         }
         AlbFloatDataTexture tex = texture;
-        if (tex != null && direct4KbBuffer != null) {
-            tex.upload(direct4KbBuffer);
+        if (tex != null && directBuffer != null) {
+            tex.upload(directBuffer, abiV20);
         }
     }
 
@@ -120,7 +121,11 @@ public final class GlLightBackend implements LightGpuBackend {
     public void release() {
         AlbFloatDataTexture tex = texture;
         if (tex != null) {
-            tex.upload(empty4Kb);
+            tex.clearToEmpty();
+        }
+        AlbVoxelOcclusionTexture vtex = voxelTexture;
+        if (vtex != null) {
+            vtex.clearToEmpty();
         }
     }
 }

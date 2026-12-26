@@ -1,0 +1,7 @@
+# Enforce consistent LF line endings across platforms (prevents Windows CRLF warnings)
+* text=auto eol=lf
+
+# Explicit binary formats (never perform line-ending conversion)
+*.png binary
+*.jar binary
+*.zip binary

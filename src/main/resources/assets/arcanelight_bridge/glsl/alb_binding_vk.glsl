@@ -1,13 +1,13 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
-// Arcane Light Bridge — Future Vulkan 1.3 Backend Binding (ABI v1.3: MC 26.x+ Blaze3D Vulkan / Iris Aperture)
-// Reads bit-identical 4,096-byte (256 x vec4) std430 storage buffer + 256x130 R8 Toroidal 8-Y-bit-packed
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
+// Arcane Light Bridge — Future Vulkan 1.3 Backend Binding (ABI v2.0: MC 26.x+ Blaze3D Vulkan / Iris Aperture)
+// Reads bit-identical 8,192-byte (512 x vec4) std430 storage buffer + 256x130 R8 Toroidal 8-Y-bit-packed
 // 64x64x64 voxel atlas + 4x4x4 macro rows (128..129) with Reverse-Z depth & Vulkan NDC Y-flip.
 
 #ifndef ALB_BINDING_GLSL
 #define ALB_BINDING_GLSL
 
 layout(std430, set = 2, binding = 7) readonly buffer AlbLightBuffer {
-    vec4 albData[256];
+    vec4 albData[512];
 };
 layout(set = 2, binding = 8) uniform sampler2D albVoxelTex;
 
@@ -23,7 +23,7 @@ float albFetchVoxelSlabByte(int tx, int slabY, int tz) {
     return floor(texelFetch(albVoxelTex, ivec2(px, py), 0).r * 255.0 + 0.5);
 }
 
-// ABI v1.3: Fetches one 4x4x4 macro-occupancy byte (8 macro-Y layers, 0.0..255.0) from rows 128..129
+// ABI v1.3+: Fetches one 4x4x4 macro-occupancy byte (8 macro-Y layers, 0.0..255.0) from rows 128..129
 float albFetchMacroSlabByte(int mx, int macroSlabY, int mz) {
     int px = (mz << 4) + mx;
     int py = 128 + macroSlabY;
@@ -38,7 +38,7 @@ bool albTestMaskBit24(float maskVal, int bit) {
     return (int(maskVal) & (1 << bit)) != 0;
 }
 
-// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..31])
+// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..255])
 bool albHasFeatureFlag(float flagsVal, int bitIndex) {
     return (int(flagsVal + 0.5) & (1 << bitIndex)) != 0;
 }
@@ -49,6 +49,52 @@ vec4 albFetchTileMask(vec2 screenUv) {
     int tx = clamp(int(floor(clamp(screenUv.x, 0.0, 0.9999) * 8.0)), 0, 7);
     int ty = clamp(int(floor(flippedY * 6.0)), 0, 5);
     return albData[196 + ty * 8 + tx];
+}
+
+// ABI v2.0: Fetches 8x6 Extended Screen-Space Tile Bitmask for Spot & Area/Ring (Slots 384..431)
+vec4 albFetchExtTileMask(vec2 screenUv) {
+    float flippedY = 1.0 - clamp(screenUv.y, 0.0, 0.9999);
+    int tx = clamp(int(floor(clamp(screenUv.x, 0.0, 0.9999) * 8.0)), 0, 7);
+    int ty = clamp(int(floor(flippedY * 6.0)), 0, 5);
+    return albData[384 + ty * 8 + tx];
+}
+
+// ABI v2.0: Fetches 6x6 World-XZ Coarse Grid cell vec0 (ptLo, ptHi, capLo, capHi) from Slots 432..503.
+vec4 albFetchXzGridMask0(vec2 posRelXz, vec4 xzMeta) {
+    if (xzMeta.z <= 1.0e-6) {
+        return vec4(-1.0);
+    }
+    float fx = (posRelXz.x - xzMeta.x) * xzMeta.z;
+    float fz = (posRelXz.y - xzMeta.y) * xzMeta.z;
+    if (!(fx >= 0.0 && fx < 6.0 && fz >= 0.0 && fz < 6.0)) {
+        return vec4(-1.0);
+    }
+    int gx = int(floor(fx));
+    int gz = int(floor(fz));
+    if (gx < 0 || gx >= 6 || gz < 0 || gz >= 6) {
+        return vec4(-1.0);
+    }
+    int cellIdx = gz * 6 + gx;
+    return albData[432 + cellIdx * 2];
+}
+
+// ABI v2.0: Fetches 6x6 World-XZ Coarse Grid cell vec1 (spotMask16, areaMask16, 0, 0) from Slots 432..503.
+vec4 albFetchXzGridMask1(vec2 posRelXz, vec4 xzMeta) {
+    if (xzMeta.z <= 1.0e-6) {
+        return vec4(-1.0);
+    }
+    float fx = (posRelXz.x - xzMeta.x) * xzMeta.z;
+    float fz = (posRelXz.y - xzMeta.y) * xzMeta.z;
+    if (!(fx >= 0.0 && fx < 6.0 && fz >= 0.0 && fz < 6.0)) {
+        return vec4(-1.0);
+    }
+    int gx = int(floor(fx));
+    int gz = int(floor(fz));
+    if (gx < 0 || gx >= 6 || gz < 0 || gz >= 6) {
+        return vec4(-1.0);
+    }
+    int cellIdx = gz * 6 + gx;
+    return albData[432 + cellIdx * 2 + 1];
 }
 
 float albFetchVoxelToroidal(int vx, int vy, int vz, int origModX, int origModY, int origModZ) {

@@ -1,6 +1,6 @@
 # Arcane Light Bridge — Developer Integration Guide
 
-This guide explains how **third-party Minecraft mod developers** (NeoForge `1.21.1` and Forge `1.20.1`) and **shader pack authors** can integrate cleanly with **Arcane Light Bridge** (`arcanelight_bridge`) to emit real-time Linear HDR Point Lights and 3D Capsule / Beam Lights with real **3D Voxel Block Shadows**, **Water & Glass Mirror Reflections**, and **Volumetric Fog**—while keeping their mod **100% optional and Dedicated-Server safe**.
+This guide explains how **third-party Minecraft mod developers** (NeoForge `1.21.1` and Forge `1.20.1`) and **shader pack authors** can integrate cleanly with **Arcane Light Bridge** (`arcanelight_bridge` `1.1.0`, GPU **ABI v2.0**) to emit real-time Linear HDR **Point Lights**, **3D Capsule / Beam Lights**, **Directional Spot Lights**, and **Planar Area / Ring / Disc / Rect Lights** (magic circles, runes, portals, panels) with real **3D Soft Voxel Shadows**, **`6×6` World-XZ Accelerated Water & Glass Mirror Reflections**, and **Volumetric Fog**—while keeping their mod **100% optional and Dedicated-Server safe**.
 
 ---
 
@@ -15,7 +15,7 @@ Never declare `arcanelight_bridge` as a mandatory dependency unless your mod str
 [[dependencies.your_mod_id]]
 modId = "arcanelight_bridge"
 type = "optional"
-versionRange = "[1.0.0,)"
+versionRange = "[1.1.0,)"
 ordering = "AFTER"
 side = "CLIENT"
 ```
@@ -25,14 +25,72 @@ side = "CLIENT"
 [[dependencies.your_mod_id]]
 modId = "arcanelight_bridge"
 mandatory = false
-versionRange = "[1.0.0,)"
+versionRange = "[1.1.0,)"
 ordering = "AFTER"
 side = "CLIENT"
 ```
 
-**Compile-Time Dependency**:
-Add `arcanelight_bridge-neoforge-1.21.1-1.0.0.jar` (or `arcanelight_bridge-forge-1.20.1-1.0.0.jar`) as `compileOnly` in Gradle, or include it on your `-cp` compilation classpath.
-- All public API classes live in `com.frierenflight.arcanelight.api.*` and have **zero** Minecraft, NeoForge, Forge, OpenGL, or Vulkan imports (pure Java 17+).
+> **Note**: `versionRange = "[1.0.0,)"` is valid only for v1.0 Point/Capsule-only callers; mods using v1.1.0 / ABI v2.0 APIs (`LightBuilders`, `LightColor`, `LightPriority`, Spot/Area/Ring/Disc/Rect lights, or version introspection) must require `"[1.1.0,)"`.
+
+**Compile-Time Dependency (Apache-2.0, API-Only JAR)**:
+
+1. **Gradle via JitPack (Recommended — 2 lines, zero manual JARs, works on NeoForge/Forge/CI)**:
+   ```groovy
+   repositories {
+       maven { url 'https://jitpack.io' }
+   }
+   dependencies {
+       compileOnly 'com.github.ling-gwdgw2:Arcane-Light-Bridge-API:v1.1.0'
+   }
+   ```
+2. **Or local API-only JAR**: add `arcanelight_bridge-api-1.1.0.jar` (built via `python build_multiloader.py --target api`) as `compileOnly`.
+- Licensed under **Apache License 2.0** (free for MIT/LGPL/GPL/Apache/commercial mods; retain `LICENSE`/`NOTICE.txt` attribution).
+- Contains strictly `com.frierenflight.arcanelight.api.*` (Java 17 bytecode, ~63 KB, **zero** Minecraft, NeoForge, Forge, Fabric, OpenGL, or Vulkan imports).
+- All ABI v2.0 & DX additions (`LightBuilders`, `LightColor`, `LightPriority`, `addSpot`, `addArea`, `addRing`, `addDisc`, `addRect`, and simple sRGB overloads) are `default` methods or additive pure-Java classes, preserving 100% compatibility with mods compiled against `1.0.0`.
+
+**Runtime Capability Introspection**:
+```java
+String apiVer = ArcaneLightApi.getApiVersion();          // "1.1.0"
+String abiVer = ArcaneLightApi.getAbiVersion();          // "2.0"
+boolean hasV2 = ArcaneLightApi.isAbiV20Supported();      // true (API/mod supports Spot + Area/Ring/Disc/Rect + 6x6 XZ Grid)
+boolean packV2 = ArcaneLightApi.isActivePackAbiV20();    // true when active shader pack is running ABI v2.0+ (64x8)
+```
+
+---
+
+### 1.1b Copy-Paste Soft-Depend Isolation Template (~15 Lines)
+
+Drop this single helper into your client package so your mod runs identically whether or not Arcane Light Bridge is installed (zero `ClassNotFoundException`, 100% Dedicated-Server safe):
+
+```java
+public final class ArcaneLightHook {
+    private static boolean loaded;
+
+    public static void init(boolean isModLoaded) {
+        loaded = isModLoaded;
+        if (loaded) {
+            Impl.register();
+        }
+    }
+
+    public static boolean isTerrainActive() {
+        return loaded && Impl.isTerrainActive();
+    }
+
+    // Inner class is ONLY class-loaded when loaded == true!
+    private static final class Impl {
+        static void register() {
+            com.frierenflight.arcanelight.api.ArcaneLightApi.registerProvider((camX, camY, camZ, pt, sink) -> {
+                // Zero-GC Fluent Builder with automatic sRGB -> Linear HDR conversion & Fair Priority!
+                // sink.point().pos(x, y, z).radius(16f).colorSrgb(0x38D4FF).intensity(2.0f).shadow(true).emit();
+            });
+        }
+        static boolean isTerrainActive() {
+            return com.frierenflight.arcanelight.api.ArcaneLightApi.isTerrainLightingActive();
+        }
+    }
+}
+```
 
 ---
 
@@ -183,8 +241,15 @@ public final class YourModArcaneLightCompat {
 ### `ArcaneLightApi`
 | Method | Description |
 | :--- | :--- |
+| `getApiVersion()` | Returns the semantic version of the installed public API artifact (e.g., `"1.1.0"`). |
+| `getAbiVersion()` | Returns the supported GPU ABI version string (e.g., `"2.0"`). |
+| `isAbiV20Supported()` | Returns `true` when this API/mod build supports ABI v2.0+ (Spot Lights, Area/Ring/Disc/Rect Lights, `6×6` World-XZ Grid). |
+| `isActivePackAbiV20()` | Returns `true` when the currently active shader pack is running ABI v2.0+ (`64×8` layout), or `false` when Vanilla, unpatched, or running a legacy ABI v1.x pack. |
+| `supportsSpotAndAreaLights()` | Convenience capability check (equivalent to `isAbiV20Supported()`) for Spot and Area/Ring/Disc/Rect lights. |
 | `registerProvider(LightProvider provider)` | Registers a per-frame light emitter (thread-safe `CopyOnWriteArrayList`, idempotent). Exceptions thrown by one provider are isolated and will never break other providers. |
 | `unregisterProvider(LightProvider provider)` | Removes a previously registered provider. |
+| `setErrorHandler(BiConsumer<LightProvider, Throwable> handler)` | Installs an optional callback invoked once per faulting provider class/exception pair during `collectAll(...)`; pass `null` to restore default `System.err` diagnostic logging. |
+| `clearReportedProviderErrors()` | Clears the per-provider fault suppression cache so subsequent exceptions from previously faulting providers are reported again. |
 | `isTerrainLightingActive()` | Returns `true` **only** when Arcane Light Bridge is enabled, Iris/Oculus is running a patched shader pack with terrain lighting, and `autoHandoffTerrain = true`. |
 | `isVolumetricScatterActive()` | Returns `true` **only** when volumetric fog scattering is actively running inside the patched shader pack (`volumetricScale > 0`, `maxVolumetricLights > 0`, `autoHandoffVolumetric = true`). |
 | `getActiveUploadStage()` | Returns `LightBufferLayout.UploadStage` (`AFTER_SKY` or `AFTER_BLOCK_ENTITIES`) declared by the currently loaded shader pack. |
@@ -219,6 +284,56 @@ public record CapsuleLightDesc(
 )
 ```
 
+### `SpotLightDesc` (ABI v2.0)
+```java
+public record SpotLightDesc(
+        double x, double y, double z,        // World-space cone apex
+        float dirX, float dirY, float dirZ,  // Spotlight direction (normalized on CPU)
+        float radius,                        // Maximum range in blocks (0.1 .. 512.0)
+        float innerConeDeg,                  // Full-intensity inner half-angle in degrees (0 .. outerConeDeg)
+        float outerConeDeg,                  // Zero-intensity outer half-angle in degrees (1.0 .. 89.5)
+        float r, float g, float b,           // Linear HDR chromaticity
+        float intensity,                     // Linear HDR intensity scalar (0.0 .. 32.0)
+        float softRadius,                    // Emitter radius for specular & soft penumbra shadows
+        float penumbraExponent,              // Cone edge falloff exponent (0.25 .. 8.0; default 1.0)
+        boolean castShadow,                  // Request 3D Voxel + Contact Shadow slot
+        float volumetricWeight,              // Volumetric god-ray cone weight (0.0 = off)
+        double priorityScore                 // Descending sort key
+)
+```
+Zero-GC submission: `sink.addSpot(x, y, z, dirX, dirY, dirZ, radius, innerDeg, outerDeg, r, g, b, intensity, softR, penExp, castShadow, volW, priority)`.
+
+### `AreaLightDesc` — Unified Ring / Disc / Rect Planar Emitter (ABI v2.0)
+```java
+public record AreaLightDesc(
+        double x, double y, double z,                 // World-space plane center
+        float normalX, float normalY, float normalZ,  // Plane normal (normalized on CPU)
+        float tangentX, float tangentY, float tangentZ, // Width axis for RECT (auto-orthogonalized on CPU)
+        Shape shape,                                  // DISC, RING (magic circle), or RECT (portal/panel)
+        float outerRadiusOrHalfW,                     // Outer radius (DISC/RING) or half-width (RECT)
+        float innerRadiusOrHalfH,                     // Inner hollow radius (RING), 0 (DISC), or half-height (RECT)
+        boolean doubleSided,                          // true = both sides (magic circle/portal), false = +normal only
+        float maxRadius,                              // Maximum illumination distance from emitter surface
+        float r, float g, float b,                    // Linear HDR chromaticity
+        float intensity,                              // Linear HDR intensity scalar
+        boolean castShadow,                           // Request 3D Voxel + Contact Shadow slot
+        float volumetricWeight,                       // Volumetric halo weight (0.0 = off)
+        double priorityScore                          // Descending sort key
+)
+```
+Zero-GC Fluent Builders (recommended — zero positional float mixups, automatic sRGB→Linear LUT):
+- `sink.point().pos(x, y, z).radius(18f).colorSrgb(0x38D4FF).intensity(2.2f).shadow(true).priority(LightPriority.SPELL).emit()`
+- `sink.capsule().segment(sx, sy, sz, ex, ey, ez).radius(20f).colorSrgb(0x8855FF).intensity(2.4f).priority(LightPriority.BEAM).emit()`
+- `sink.spot().pos(x, y, z).dir(dx, dy, dz).radius(24f).cone(15f, 32f).colorSrgb(0xFFCC66).intensity(3.0f).emit()`
+- `sink.ring().pos(x, y, z).ring(1.8f, 1.2f).radius(16f).colorSrgb(0x40B8FF).intensity(2.2f).emit()` (also `.disc(r)` and `.rect(halfW, halfH)`)
+
+Built-in helpers:
+- **`LightColor`**: 256-entry exact IEC 61966-2-1 sRGB→Linear LUT (`LightColor.redFromSrgb(0xRRGGBB)`, `srgbByteToLinear(0..255)`, `linearToSrgbHex(...)`).
+- **`LightPriority`**: Standardized tiers (`AMBIENT=10`, `TORCH=25`, `EFFECT=60`, `SPELL=120`, `BEAM=220`, `HERO=400`). `LightBufferLayout.computeFairPriority(...)` logarithmically soft-caps values above `1000` and applies smooth distance fairness beyond `max(radius, 24)` blocks so distant mods cannot starve nearby lights.
+- **Fault Diagnostics**: Exceptions thrown inside a `LightProvider` are isolated and logged **once per provider/exception type** to `System.err` (zero per-frame log spam; customizable via `ArcaneLightApi.setErrorHandler(...)`).
+
+Simple Zero-GC sRGB overloads also exist on `LightCollectorSink` (`addPoint(x, y, z, radius, srgbHex, intensity)`, `addSpot(...)`, `addRing(...)`, `addDisc(...)`, `addRect(...)`, `addCapsule(...)`), alongside the full explicit primitive helpers (`addRing`, `addDisc`, `addRect`).
+
 ---
 
 ## 3. Best Practices for Visual Quality & Performance
@@ -229,7 +344,7 @@ public record CapsuleLightDesc(
    - Do **not** dim your light's `intensity` inversely with camera distance (`1 / camDist`)—otherwise walking backward from a beam will visibly dim its reflection on a lake or nearby cliff! Use `priorityScore` for camera-distance ranking, and keep `intensity` constant within `0..78%` of your cull distance (`worldDistanceFade`).
 3. **Respect `castShadow` & `priorityScore` Budgets (3-Tier Shadow Policy)**:
    - Set `castShadow = true` for major lights (bosses, primary beams, large explosions, sky pillars) and `castShadow = false` for minor spam projectiles (rapid barrage bolts, small sparks).
-   - Under ABI v1.3, Tier-1 primary shadow casters receive full 48-step `64×64×64` 2-level 4×4×4 Macro-Skip Voxel DDA + adaptive soft penumbra + 5m temporally-stable Contact Shadows, Tier-2 nearby secondary lights (`< 28m`, top `8` points / `4` capsules) receive 38-step Voxel DDA with smooth far fade, and Tier-3 distant/fill lights cost 0 DDA steps.
+   - Under ABI v2.0, Tier-1 primary shadow casters receive full 48-step `64×64×64` 2-level 4×4×4 Macro-Skip Voxel DDA + adaptive soft penumbra + 5m temporally-stable Contact Shadows, Tier-2 nearby secondary lights (`< 28m`, top `8` points / `4` capsules / `4` spots / `4` areas) receive 38-step Voxel DDA with smooth far fade, and Tier-3 distant/fill lights cost 0 DDA steps.
    - Typical `priorityScore` heuristic: `(intensity * importanceWeight) / Math.max(4.0, distToCamera)`.
 4. **Pre-Sync Non-Entity Lights Before `AFTER_SKY`**:
    - Both Bliss v2 and Complementary r5 upload at `RenderLevelStageEvent.Stage.AFTER_SKY` (before `gbuffers_terrain`, `gbuffers_water`, and `BlockEntityRenderer` run).
@@ -257,8 +372,8 @@ Shader pack authors (Photon, Solas, Rethinking Voxels, Kappa, BSL, custom packs)
 2. **Ship `alb_manifest.json` at the root of your shader pack** so `ActivePackDetector` enables GPU uploads and auto-handoff automatically with zero disk rescans:
    ```json
    {
-     "bridgeVersion": "1.0.0",
-     "abiVersion": "1.3",
+     "bridgeVersion": "1.1.0",
+     "abiVersion": "2.0",
      "packFamily": "your_pack_name",
      "uploadStage": "AFTER_SKY",
      "textureSyntax": "CUSTOM_TEXTURE",
@@ -270,11 +385,13 @@ Shader pack authors (Photon, Solas, Rethinking Voxels, Kappa, BSL, custom packs)
    - Use `"uploadStage": "AFTER_SKY"` if any `gbuffers_*` pass (Forward terrain, water, glass, entities, or hand) reads `albLightTex` or `albVoxelTex`.
    - Use `"uploadStage": "AFTER_BLOCK_ENTITIES"` only if **all** consumers run in `deferred*` / `composite*` passes.
 
-3. **Include or Implement the 4,096-byte ABI (`ALB v1.3`)**:
-   - Read Header 0 at texel `0` (`magic == 1001.0`, `ptCount = h0.y`, `capCount = h0.z`, `globalStrength = h0.w`), Header 1 at texel `1`, Points at `2..97` (stride 2), Capsules at `98..193` (stride 3), Voxel Meta 0 at `194`, Toroidal Origin & Feature Flags at `195`, `8×6` Screen-Tile Bitmasks at `196..243`, Global Bounding Sphere at `244`, Viewport & Shadow Tier Meta at `245`, and Top-4 Point Volumetric Weights at `246`.
+3. **Include or Implement the 8,192-byte ABI (`ALB v2.0`, `64 × 8` `GL_RGBA32F`)**:
+   - **Rows 0–3 (`Slots 0..246`)** remain 100% bit-identical to ABI v1.3: Header 0 (`0`), Header 1 (`1`), Points (`2..97`, stride 2), Capsules (`98..193`, stride 3), Voxel Meta (`194..195`), `8×6` Pt/Cap Screen-Tiles (`196..243`), Global Active Bounds (`244`), Viewport Meta (`245`), Top-4 Point Volumetric Weights (`246`).
+   - **ABI v2.0 Extensions**: Header 2 (`247`: `2.0, spotCount, areaCount, extFlags`), `6×6` World-XZ Grid Meta (`248`), Global Reflection Bounds (`249`), 16 Spot Lights (`256..319`, stride 4), 16 Unified Area/Ring/Disc/Rect Lights (`320..383`, stride 4), `8×6` Extended Screen-Tiles (`384..431`), and `6×6` World-XZ Coarse Grid (`432..503`, `36 × 2 vec4`).
+   - Legacy shader packs declaring `"abiVersion": "1.1"`, `"1.2"`, or `"1.3"` automatically receive a `64 × 4` (4 KB) texture so older GLSL 120 packs continue working cleanly until upgraded.
    - `albVoxelTex` is a `256 × 130` `GL_R8` atlas packing 8 vertical Y-layers per byte across `4 × 2` tiles (`64 × 64 × 64` Toroidal grid) in rows `0..127` plus `4×4×4` macro-occupancy rows `128..129`.
    - Watch out for **Double-Fresnel** on water/glass passes: if your water shader already blends `mix(color.rgb, reflection.rgb, fresnel)`, pass `fresnelStrength = 1.0` when adding mirror specular into `reflection.rgb`.
-   - For **GLSL `#version 120`** packs, avoid bitwise `&`/`>>`, `texelFetch`, `texture()`, `textureSize()`, and integer `clamp`/`min` (see `alb_binding_gl.glsl` for the exact `#if __VERSION__ >= 130` pattern).
+   - For **GLSL `#version 120`** packs, avoid bitwise `&`/`>>`, `texelFetch`, `texture()`, `textureSize()`, and integer `clamp`/`min` (see `alb_binding_gl.glsl` for the exact `#if __VERSION__ >= 130` pattern and `/ 8.0` UV height).
 
 ---
 
@@ -291,6 +408,6 @@ To add local patching support for another shader pack family (e.g., `photon.json
 
 ## 6. Verification & Debugging Tips
 
-- **Milestone 0 PoC Pack**: Press **`]`** in-game → click **Generate PoC Pack** → load `ArcaneLightBridge_PoC_Test` in Iris/Oculus. A **GREEN** top-left bar verifies live `GL_RGBA32F` `magic == 1001.0`, CYAN shows active Point Light count, MAGENTA shows active Capsule Light count, and the pulse bar confirms per-frame uploads + `F3+T` reload survival.
+- **Milestone 0 PoC Pack**: Press **`]`** in-game → click **PoC Pack** → load `ArcaneLightBridge_PoC_Test` in Iris/Oculus. The top-left HUD badge displays a status stripe (**GREEN** = live `64×8 GL_RGBA32F` ABI v2.0 verified with `magic == 1001.0` & `h2.x >= 1.5`, **YELLOW** = legacy ABI v1.x, **RED** = binding mismatch), four live active-light count bars (**CYAN** = Point Lights, **GOLD** = Spot Lights, **MAGENTA** = Capsule Lights, **BLUE-VIOLET** = Area/Ring Lights), and a right-hand heartbeat pulse bar confirming per-frame uploads + `F3+T` reload survival.
 - **Logs**: Search `logs/latest.log` for `[ArcaneLightBridge]` to verify client init, detected shader pack family/stage, and patch outcomes.
 - **Automated Verification**: Run `python build_multiloader.py --clean --target all --verify` to verify NeoForge 1.21.1, Forge 1.20.1 (SRG), ASM Bytecode Link & Dedicated-Server Dist-Safety, GLSL Veil/SPIR-V/preprocessor parity, and all Java + Python unit tests.

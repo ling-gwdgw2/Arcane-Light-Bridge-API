@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.patcher;
 
 import java.nio.file.Files;
@@ -13,7 +13,7 @@ import java.util.concurrent.ForkJoinPool;
 
 /**
  * Pure-Java zero-setup state machine coordinating automatic shader pack detection,
- * non-blocking background patching, {@code .txt} user-settings preservation, ABI v1.3 auto-upgrade,
+ * non-blocking background patching, {@code .txt} user-settings preservation, ABI v2.0 auto-upgrade,
  * safe between-frames Iris/Oculus switching, post-reload compile health verification, and
  * automatic rollback on failure (with strict anti-loop &amp; manual-revert respect).
  */
@@ -84,11 +84,14 @@ public final class AutoPatchCoordinator {
     private String pendingExpectedCurrentPack = null;
     private boolean pendingIsUpgrade = false;
     private AsyncJobMode pendingJobMode = null;
+    private volatile String pendingStartedFamily = null;
+    private boolean pendingStartedNotified = false;
 
     // Post-reload verification context
     private String verifyExpectedPack = null;
     private String verifyRollbackPack = null;
     private boolean verifyWasFreshPatch = false;
+    private boolean verifyWasUpgrade = false;
     private int verifyCountdown = 0;
 
     // Zero-I/O Title-Screen manifest cache
@@ -127,11 +130,31 @@ public final class AutoPatchCoordinator {
     }
 
     public void resetManualOptOut(String packName) {
-        if (packName != null) {
-            userOptedOutPacks.remove(packName);
-            failedSessionPacks.remove(packName);
+        String normalized = normalizePackName(packName);
+        if (!normalized.isEmpty()) {
+            clearSessionTracking(normalized);
+            if (normalized.endsWith(ShaderPackDetector.PATCHED_SUFFIX)) {
+                String base = normalized.substring(0, normalized.length() - ShaderPackDetector.PATCHED_SUFFIX.length());
+                if (!base.isBlank()) {
+                    clearSessionTracking(base);
+                    clearSessionTracking(base + ".zip");
+                }
+            } else {
+                String base = normalized.toLowerCase(Locale.ROOT).endsWith(".zip")
+                        ? normalized.substring(0, normalized.length() - 4)
+                        : normalized;
+                if (!base.isBlank()) {
+                    clearSessionTracking(base + ShaderPackDetector.PATCHED_SUFFIX);
+                }
+            }
         }
         invalidateMenuCache();
+    }
+
+    private void clearSessionTracking(String name) {
+        userOptedOutPacks.remove(name);
+        failedSessionPacks.remove(name);
+        unsupportedSessionPacks.remove(name);
     }
 
     private void invalidateMenuCache() {
@@ -201,6 +224,7 @@ public final class AutoPatchCoordinator {
                         verifyExpectedPack = null;
                         verifyRollbackPack = null;
                         verifyWasFreshPatch = false;
+                        verifyWasUpgrade = false;
                         state = State.IDLE;
                         lastObservedPack = menuPack;
                     }
@@ -220,6 +244,7 @@ public final class AutoPatchCoordinator {
                 verifyExpectedPack = null;
                 verifyRollbackPack = null;
                 verifyWasFreshPatch = false;
+                verifyWasUpgrade = false;
                 verifyCountdown = 0;
                 state = State.IDLE;
                 lastObservedPack = currentPack;
@@ -237,9 +262,11 @@ public final class AutoPatchCoordinator {
             String expected = verifyExpectedPack;
             String rollbackTo = verifyRollbackPack;
             boolean fresh = verifyWasFreshPatch;
+            boolean wasUpgrade = verifyWasUpgrade;
             verifyExpectedPack = null;
             verifyRollbackPack = null;
             verifyWasFreshPatch = false;
+            verifyWasUpgrade = false;
             state = State.IDLE;
             lastObservedPack = activePack;
 
@@ -249,12 +276,23 @@ public final class AutoPatchCoordinator {
             } else {
                 if (expected != null) failedSessionPacks.add(expected);
                 if (rollbackTo != null) failedSessionPacks.add(rollbackTo);
+                if (wasUpgrade && expected != null && !expected.isBlank()) {
+                    invalidateBrokenManifestCache(expected);
+                }
+                boolean rolled = false;
                 if (rollbackTo != null && !rollbackTo.isBlank() && !Objects.equals(rollbackTo, expected)) {
                     invalidateMenuCache();
                     callbacks.invalidatePackCache();
-                    callbacks.selectAndReloadShaderPack(rollbackTo);
+                    rolled = callbacks.selectAndReloadShaderPack(rollbackTo);
                 }
-                callbacks.onAutoRollback(rollbackTo != null ? rollbackTo : "", expected != null ? expected : "");
+                if (rolled) {
+                    callbacks.onAutoRollback(rollbackTo, expected != null ? expected : "");
+                } else {
+                    callbacks.onAutoPatchFailed(
+                            expected != null && !expected.isBlank() ? expected : (rollbackTo != null ? rollbackTo : ""),
+                            "Patched pack failed shader compile health check and automatic rollback failed"
+                    );
+                }
             }
             return;
         }
@@ -262,9 +300,11 @@ public final class AutoPatchCoordinator {
         // 2. Handle in-flight background async patch/check completion (works on BOTH Title Screen & In-World)
         if (state == State.PATCHING_ASYNC) {
             if (pendingPatchFuture == null || !pendingPatchFuture.isDone()) {
+                drainPendingStartedNotice();
                 return;
             }
             if (!canAct) {
+                drainPendingStartedNotice();
                 return; // Wait until player closes GUI / returns to TitleScreen or gameplay before reloading shaders
             }
             AsyncTaskResult result = null;
@@ -279,12 +319,15 @@ public final class AutoPatchCoordinator {
             String expectedCurrent = pendingExpectedCurrentPack;
             boolean isUpgrade = pendingIsUpgrade;
             AsyncJobMode mode = pendingJobMode;
+            boolean alreadyNotifiedStarted = pendingStartedNotified;
             pendingPatchFuture = null;
             pendingSourceName = null;
             pendingTargetName = null;
             pendingExpectedCurrentPack = null;
             pendingIsUpgrade = false;
             pendingJobMode = null;
+            pendingStartedFamily = null;
+            pendingStartedNotified = false;
 
             if (err == null && result != null && result.kind() == AsyncOutcomeKind.UNSUPPORTED) {
                 if (expectedCurrent != null && !expectedCurrent.isBlank()) {
@@ -316,7 +359,7 @@ public final class AutoPatchCoordinator {
             }
 
             boolean wasFreshPatch = (result.kind() == AsyncOutcomeKind.PATCHED);
-            if (wasFreshPatch) {
+            if (wasFreshPatch && !alreadyNotifiedStarted) {
                 callbacks.onAutoPatchStarted(
                         srcName != null ? srcName : "",
                         result.family() != null ? result.family() : "",
@@ -342,6 +385,7 @@ public final class AutoPatchCoordinator {
             verifyExpectedPack = targetName;
             verifyRollbackPack = srcName;
             verifyWasFreshPatch = wasFreshPatch;
+            verifyWasUpgrade = isUpgrade;
             verifyCountdown = verifyDelayTicks;
             state = State.VERIFYING_RELOAD;
             return;
@@ -409,6 +453,7 @@ public final class AutoPatchCoordinator {
                             configuredPack,
                             configuredPack,
                             false,
+                            "",
                             syntax,
                             externalRecipesDir
                     );
@@ -425,9 +470,10 @@ public final class AutoPatchCoordinator {
 
         // 4. Active/configured pack is ALREADY patched
         if (effectiveManifest != null) {
-            // Check ABI v1.1 / v1.2 -> v1.3 Auto-Upgrade if original source pack still exists
+            // Check ABI v1.1 / v1.2 / v1.3 -> v2.0 Auto-Upgrade if original source pack still exists
             if (autoPatchEnabled
-                    && !effectiveManifest.isAbiV13OrNewer()
+                    && !effectiveManifest.isAbiV20OrNewer()
+                    && !observedPack.equals(PocShaderPackGenerator.POC_PACK_NAME)
                     && !failedSessionPacks.contains(observedPack)
                     && !unsupportedSessionPacks.contains(observedPack)
                     && effectiveManifest.sourcePackName != null
@@ -447,6 +493,7 @@ public final class AutoPatchCoordinator {
                                 observedPack,
                                 observedPack,
                                 true,
+                                effectiveManifest.packFamily,
                                 syntax,
                                 externalRecipesDir
                         );
@@ -507,6 +554,7 @@ public final class AutoPatchCoordinator {
                 targetName,
                 observedPack,
                 false,
+                "",
                 syntax,
                 externalRecipesDir
         );
@@ -572,6 +620,33 @@ public final class AutoPatchCoordinator {
         return true;
     }
 
+    private void drainPendingStartedNotice() {
+        String fam = pendingStartedFamily;
+        if (fam != null && !pendingStartedNotified) {
+            pendingStartedNotified = true;
+            callbacks.onAutoPatchStarted(
+                    pendingSourceName != null ? pendingSourceName : "",
+                    fam,
+                    pendingIsUpgrade
+            );
+        }
+    }
+
+    private void invalidateBrokenManifestCache(String patchedPackName) {
+        Path targetDir = resolveSafe(patchedPackName);
+        if (targetDir == null || !Files.isDirectory(targetDir)) {
+            return;
+        }
+        PatchManifest m = PatchManifest.readFromDirectory(targetDir);
+        if (m != null && m.sourceSha256 != null && !m.sourceSha256.isEmpty()) {
+            m.sourceSha256 = "";
+            try {
+                m.writeToDirectory(targetDir);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void launchAsyncJob(
             AsyncJobMode mode,
             Path srcPath,
@@ -580,6 +655,7 @@ public final class AutoPatchCoordinator {
             String targetName,
             String expectedCurrentPack,
             boolean isUpgrade,
+            String knownFamily,
             AnchorPatchEngine.TextureSyntax syntax,
             Path externalRecipesDir
     ) {
@@ -589,6 +665,20 @@ public final class AutoPatchCoordinator {
         pendingTargetName = targetName;
         pendingExpectedCurrentPack = expectedCurrentPack;
         pendingIsUpgrade = isUpgrade;
+        pendingStartedFamily = null;
+        pendingStartedNotified = false;
+
+        boolean hasKnownUpgradeFamily = knownFamily != null
+                && !knownFamily.isBlank()
+                && !"unknown".equalsIgnoreCase(knownFamily);
+        if (mode == AsyncJobMode.RECOVER || (mode == AsyncJobMode.UPGRADE && hasKnownUpgradeFamily)) {
+            pendingStartedNotified = true;
+            callbacks.onAutoPatchStarted(
+                    srcName != null ? srcName : "",
+                    hasKnownUpgradeFamily ? knownFamily : "",
+                    isUpgrade
+            );
+        }
 
         AnchorPatchEngine.TextureSyntax effSyntax = syntax != null
                 ? syntax : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
@@ -604,7 +694,7 @@ public final class AutoPatchCoordinator {
                 boolean hasExternalOverride =
                         PatchRecipe.findExternalOverrideFile(family, externalRecipesDir) != null;
                 if (existing != null
-                        && existing.isAbiV13OrNewer()
+                        && existing.isAbiV20OrNewer()
                         && family.equals(existing.packFamily)
                         && effSyntax.name().equalsIgnoreCase(existing.textureSyntax)
                         && !hasExternalOverride) {
@@ -615,6 +705,9 @@ public final class AutoPatchCoordinator {
                     }
                 }
             }
+
+            // Signal client tick thread right as cache misses so the player sees the patching toast immediately
+            pendingStartedFamily = family;
 
             PatchRecipe recipe = PatchRecipe.loadWithExternalOverride(family, externalRecipesDir);
             AnchorPatchEngine.PatchReport report = AnchorPatchEngine.patch(srcPath, outDir, recipe, effSyntax, false);

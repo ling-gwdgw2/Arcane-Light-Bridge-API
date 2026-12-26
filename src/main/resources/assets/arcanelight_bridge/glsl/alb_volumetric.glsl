@@ -1,6 +1,6 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
-// Arcane Light Bridge — Shared Pure-Math Linear HDR Volumetric Fog & Atmospheric Beam Scattering (ABI v1.3)
-// Uses 8x6 Screen-Space Tile Bitmasks + True 2-Level 4x4x4 Macro-Skip 3D DDA Voxel Occlusion!
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
+// Arcane Light Bridge — Shared Pure-Math Linear HDR Volumetric Fog & Atmospheric Beam/Cone/Ring Scattering (ABI v2.0)
+// Uses 8x6 Screen-Space Tile Bitmasks (Point/Capsule + Extended Spot/Area) + 2-Level 4x4x4 Macro-Skip 3D DDA Voxel Occlusion!
 // 100% compatible with GLSL 120 (Bliss/BSL/MakeUp), GLSL 130+ (Complementary/Solas/Photon), and Vulkan 450 SPIR-V.
 
 #ifndef ALB_VOLUMETRIC_GLSL
@@ -16,6 +16,11 @@ const int ALB_VOXEL_META1_OFFSET = 195;
 const int ALB_GLOBAL_BOUNDS_OFFSET = 244;
 const int ALB_VIEWPORT_META_OFFSET = 245;
 const int ALB_POINT_VOL_WEIGHTS_OFFSET = 246;
+const int ALB_HEADER2_OFFSET = 247;
+const int ALB_XZ_GRID_META_OFFSET = 248;
+const int ALB_REFL_BOUNDS_OFFSET = 249;
+const int ALB_SPOT_OFFSET = 256;
+const int ALB_AREA_OFFSET = 320;
 const float ALB_SIGN_EPS = 0.001;
 #endif
 
@@ -208,6 +213,8 @@ float albVolumetricVoxelVisV12(
 }
 
 // Depth-clamped analytical closest distance between camera ray (0 -> rayDir * maxRayDist) and segment [a, b]
+// Smoothly regularizes near-parallel rays (sinSq -> 0) toward the clamped visible midpoint on [0.15, maxRayDist]
+// so sweeping across forward-aimed beams never teleports s or creates vertical brightness cliffs.
 vec2 albRaySegmentClosest(vec3 rayDir, float maxRayDist, vec3 a, vec3 b) {
     vec3 v = b - a;
     float vv = dot(v, v);
@@ -218,17 +225,175 @@ vec2 albRaySegmentClosest(vec3 rayDir, float maxRayDist, vec3 a, vec3 b) {
     float dv = dot(rayDir, v);
     float da = dot(rayDir, a);
     float va = dot(v, a);
-    float denom = vv - dv * dv;
-    float u = 0.0;
-    if (denom > 1.0e-4) {
-        u = clamp((dv * da - va) / denom, 0.0, 1.0);
-    } else {
-        u = clamp(-va / vv, 0.0, 1.0);
-    }
+    float denom = max(vv - dv * dv, 0.0);
+    float sinSq = denom / vv;
+
+    float sA = da;
+    float sB = da + dv;
+    float sSegLo = clamp(min(sA, sB), 0.15, maxRayDist);
+    float sSegHi = clamp(max(sA, sB), 0.15, maxRayDist);
+    float sVisMid = 0.5 * (sSegLo + sSegHi);
+    float uMid = clamp(dot(rayDir * sVisMid - a, v) / vv, 0.0, 1.0);
+
+    float wPar = smoothstep(0.04, 0.0, sinSq);
+    float reg = vv * 0.01 * wPar + 1.0e-5;
+    float u = clamp((dv * da - va + reg * uMid) / (denom + reg), 0.0, 1.0);
+
     float s = clamp(dot(a + v * u, rayDir), 0.15, maxRayDist);
     u = clamp(dot(rayDir * s - a, v) / vv, 0.0, 1.0);
     s = clamp(dot(a + v * u, rayDir), 0.15, maxRayDist);
     return vec2(length(rayDir * s - (a + v * u)), s);
+}
+
+// Exact analytical intersection of camera ray [0.15, maxRayDist] with a Spot cone + bounding sphere.
+// Returns vec2(sLo, sHi) with sHi <= sLo on miss; completely singularity-free for parallel & grazing rays.
+vec2 albRaySpotConeInterval(vec3 rayDir, float maxRayDist, vec3 spotPos, vec3 spotDir, float cosOuter, float maxR) {
+    float rEff = maxR * 0.92;
+    float bSph = dot(spotPos, rayDir);
+    float cSph = dot(spotPos, spotPos) - rEff * rEff;
+    float discSph = bSph * bSph - cSph;
+    if (discSph <= 0.0) {
+        return vec2(1.0, 0.0);
+    }
+    float sqrtSph = sqrt(discSph);
+    float sLo = max(0.15, bSph - sqrtSph);
+    float sHi = min(maxRayDist, bSph + sqrtSph);
+    if (sHi <= sLo + 0.02) {
+        return vec2(1.0, 0.0);
+    }
+
+    vec3 o = -spotPos;
+    float dD = dot(rayDir, spotDir);
+    float oD = dot(o, spotDir);
+    if (dD > 1.0e-5) {
+        sLo = max(sLo, -oD / dD);
+    } else if (dD < -1.0e-5) {
+        sHi = min(sHi, -oD / dD);
+    } else if (oD <= 0.0) {
+        return vec2(1.0, 0.0);
+    }
+    if (sHi <= sLo + 0.02) {
+        return vec2(1.0, 0.0);
+    }
+
+    float cosO = max(cosOuter, 0.01);
+    float c2 = cosO * cosO;
+    float A = dD * dD - c2;
+    float B = dD * oD - c2 * dot(rayDir, o);
+    float C = oD * oD - c2 * dot(o, o);
+
+    if (abs(A) > 1.0e-4) {
+        float disc = B * B - A * C;
+        if (A > 0.0) {
+            if (disc > 0.0) {
+                float sq = sqrt(disc);
+                float r1 = 0.0;
+                float r2 = 0.0;
+                if (B >= 0.0) {
+                    float q = -(B + sq);
+                    r1 = q / A;
+                    if (abs(q) > 1.0e-6) {
+                        r2 = C / q;
+                    } else {
+                        r2 = (-B + sq) / A;
+                    }
+                } else {
+                    float q = -(B - sq);
+                    r2 = q / A;
+                    if (abs(q) > 1.0e-6) {
+                        r1 = C / q;
+                    } else {
+                        r1 = (-B - sq) / A;
+                    }
+                }
+                if (dD > 0.0) {
+                    sLo = max(sLo, r2);
+                } else {
+                    sHi = min(sHi, r1);
+                }
+            }
+        } else {
+            if (disc <= 0.0) {
+                return vec2(1.0, 0.0);
+            }
+            float sq = sqrt(disc);
+            float r1 = 0.0;
+            float r2 = 0.0;
+            if (B >= 0.0) {
+                float q = -(B + sq);
+                r2 = q / A;
+                if (abs(q) > 1.0e-6) {
+                    r1 = C / q;
+                } else {
+                    r1 = (-B + sq) / A;
+                }
+            } else {
+                float q = -(B - sq);
+                r1 = q / A;
+                if (abs(q) > 1.0e-6) {
+                    r2 = C / q;
+                } else {
+                    r2 = (-B - sq) / A;
+                }
+            }
+            if (r1 > r2) {
+                float tmp = r1;
+                r1 = r2;
+                r2 = tmp;
+            }
+            sLo = max(sLo, r1);
+            sHi = min(sHi, r2);
+        }
+    } else {
+        if (B > 1.0e-5) {
+            sLo = max(sLo, -C / (2.0 * B));
+        } else if (B < -1.0e-5) {
+            sHi = min(sHi, -C / (2.0 * B));
+        } else if (C < 0.0) {
+            return vec2(1.0, 0.0);
+        }
+    }
+    return vec2(sLo, sHi);
+}
+
+// Guarded Spot Light cone falloff for volumetric god-rays (GLSL 120 / SPIR-V safe, zero pow(0, y) NaN)
+float albVolSpotConeFalloff(vec3 fromSpotDir, vec3 spotDir, float cosOuter, float cosInner, float penumbraExp) {
+    float cosTheta = dot(fromSpotDir, spotDir);
+    if (cosTheta <= cosOuter) {
+        return 0.0;
+    }
+    float raw = clamp((cosTheta - cosOuter) / max(cosInner - cosOuter, 1.0e-4), 0.0, 1.0);
+    float smoothC = raw * raw * (3.0 - 2.0 * raw);
+    if (smoothC <= 1.0e-4) {
+        return 0.0;
+    }
+    if (abs(penumbraExp - 1.0) <= 0.02) {
+        return smoothC;
+    }
+    return pow(smoothC, penumbraExp);
+}
+
+// Closest point on Disc / Ring / Rect planar emitter for volumetric atmospheric halo
+vec3 albVolAreaClosestPoint(vec3 pRel, vec3 center, vec3 normal, vec3 tangent, float outerOrHalfW, float shapeParam) {
+    vec3 rel = pRel - center;
+    vec3 inPlane = rel - normal * dot(rel, normal);
+    if (shapeParam < -1.0e-4) {
+        vec3 bitan = cross(normal, tangent);
+        float halfH = -shapeParam;
+        float u = clamp(dot(inPlane, tangent), -outerOrHalfW, outerOrHalfW);
+        float v = clamp(dot(inPlane, bitan), -halfH, halfH);
+        return center + tangent * u + bitan * v;
+    }
+    float rLen = length(inPlane);
+    float innerR = max(shapeParam, 0.0);
+    if (rLen <= 1.0e-5) {
+        if (innerR > 1.0e-4) {
+            return center + tangent * innerR;
+        }
+        return center;
+    }
+    float clampedR = clamp(rLen, innerR, outerOrHalfW);
+    return center + inPlane * (clampedR / rLen);
 }
 
 // Evaluates additive Linear HDR volumetric scatter with explicit screenUv (exact even on half-res passes)
@@ -243,19 +408,39 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
         return vec3(0.0);
     }
 
+    vec4 vMeta0 = albFetchVec4(ALB_VOXEL_META_OFFSET);
+    vec4 vMeta1 = albFetchVec4(ALB_VOXEL_META1_OFFSET);
+
     int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
     int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
-    if (ptCount <= 0 && capCount <= 0) {
+    int spotCount = 0;
+    int areaCount = 0;
+    if (albHasFeatureFlag(vMeta1.w, 5)) {
+        vec4 h2 = albFetchVec4(ALB_HEADER2_OFFSET);
+        spotCount = int(clamp(h2.y + 0.5, 0.0, 16.0));
+        areaCount = int(clamp(h2.z + 0.5, 0.0, 16.0));
+    }
+    if (ptCount <= 0 && capCount <= 0 && spotCount <= 0 && areaCount <= 0) {
         return vec3(0.0);
     }
 
-    vec4 vMeta0 = albFetchVec4(ALB_VOXEL_META_OFFSET);
-    vec4 vMeta1 = albFetchVec4(ALB_VOXEL_META1_OFFSET);
     bool useTileMask = albHasFeatureFlag(vMeta1.w, 0) && screenUv.x >= 0.0 && screenUv.y >= 0.0;
+    bool useExtTileMask = useTileMask && albHasFeatureFlag(vMeta1.w, 7);
     vec4 tileMask = vec4(0.0);
+    vec4 extTileMask = vec4(0.0);
     if (useTileMask) {
         tileMask = albFetchTileMask(screenUv);
-        if (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5) {
+        bool ptCapEmpty = (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5);
+        bool extEmpty = true;
+        if (spotCount > 0 || areaCount > 0) {
+            if (useExtTileMask) {
+                extTileMask = albFetchExtTileMask(screenUv);
+                extEmpty = (extTileMask.x < 0.5 && extTileMask.y < 0.5);
+            } else {
+                extEmpty = false;
+            }
+        }
+        if (ptCapEmpty && extEmpty) {
             return vec3(0.0);
         }
     }
@@ -271,7 +456,7 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
     vec3 scatter = vec3(0.0);
 
     // 1. Top 4 highest-priority Point Lights granted volumetric budget
-    bool evalPoints = !useTileMask || (tileMask.x >= 0.5);
+    bool evalPoints = (ptCount > 0) && (!useTileMask || (tileMask.x >= 0.5));
     if (evalPoints) {
         for (int i = 0; i < 4; i++) {
             if (i >= ptCount) break;
@@ -308,7 +493,7 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
     }
 
     // 2. Capsule / Beam Lights granted volumetric budget
-    bool evalCapsules = !useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5);
+    bool evalCapsules = (capCount > 0) && (!useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5));
     if (evalCapsules) {
         for (int j = 0; j < 32; j++) {
             if (j >= capCount) break;
@@ -359,6 +544,141 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
             float nearFade = smoothstep(0.45, 2.0, s);
 
             scatter += c2.rgb * ((tightGlow * 0.18 + wideGlow * 0.14) * volW * darkMask * nearFade * edgeFade * vis);
+        }
+    }
+
+    // 3. ABI v2.0 Directional Spot Lights (Volumetric God-Ray Cones)
+    bool evalSpots = (spotCount > 0) && (!useExtTileMask || (extTileMask.x >= 0.5));
+    if (evalSpots) {
+        for (int k = 0; k < 16; k++) {
+            if (k >= spotCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.x, k)) continue;
+
+            int base = ALB_SPOT_OFFSET + k * 4;
+            vec4 s2 = albFetchVec4(base + 2);
+            float rawVol = abs(s2.w);
+            if (rawVol > 48.0) rawVol -= 64.0;
+            float volW = max(0.0, rawVol - ALB_SIGN_EPS);
+            if (volW <= 1.0e-4) continue;
+
+            vec4 s0 = albFetchVec4(base);
+            vec4 s1 = albFetchVec4(base + 1);
+            vec4 s3 = albFetchVec4(base + 3);
+            float maxR = s0.w;
+            vec3 spotPos = s0.xyz;
+            vec3 spotDir = s1.xyz;
+            float cosOuter = s1.w;
+            float cosInner = s3.x;
+            float penExp = s3.z;
+            float sinOuter = max(s3.w, 0.08);
+
+            // Exact ray-cone + bounding-sphere overlap interval [sLo, sHi] (zero parallel-ray cliff)
+            vec2 coneIv = albRaySpotConeInterval(worldRayDir, maxRayDist, spotPos, spotDir, cosOuter, maxR);
+            float sLo = coneIv.x;
+            float sHi = coneIv.y;
+            float segSpan = sHi - sLo;
+            if (segSpan <= 0.05) continue;
+            float span = clamp(maxR * sinOuter * 0.45, 0.55, 3.2);
+            float spanRatio = clamp(segSpan / max(2.0 * span, 0.1), 0.0, 1.0);
+
+            // 3 stratified taps strictly inside [sLo, sHi] (prevents wall/near-plane boundary tap stacking)
+            float coneAccum = 0.0;
+            float peakW = 0.0;
+            vec3 peakSamplePt = worldRayDir * (0.5 * (sLo + sHi));
+
+            for (int tIdx = 0; tIdx < 3; tIdx++) {
+                float frac = (float(tIdx) + 0.5) / 3.0;
+                float sTap = mix(sLo, sHi, frac);
+                vec3 tapPt = worldRayDir * sTap;
+                vec3 fromSpot = tapPt - spotPos;
+                float dSpot = length(fromSpot);
+                if (dSpot <= 0.12 || dSpot >= maxR * 0.92) continue;
+
+                float coneAtt = albVolSpotConeFalloff(fromSpot / dSpot, spotDir, cosOuter, cosInner, penExp);
+                if (coneAtt <= 1.0e-4) continue;
+
+                float distFade = 1.0 - smoothstep(maxR * 0.15, maxR * 0.92, dSpot);
+                float invFalloff = 1.0 / (dSpot * 0.45 + 1.0);
+                float nearFade = smoothstep(0.35, 1.8, sTap);
+                float wTap = coneAtt * distFade * invFalloff * nearFade;
+                coneAccum += wTap;
+                if (wTap > peakW) {
+                    peakW = wTap;
+                    peakSamplePt = tapPt;
+                }
+            }
+
+            if (coneAccum <= 1.0e-4) continue;
+            float vis = albVolumetricVoxelVisV13(peakSamplePt, spotPos, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+            if (vis <= 0.01) continue;
+
+            scatter += s2.rgb * (coneAccum * spanRatio * 0.095 * volW * vis);
+        }
+    }
+
+    // 4. ABI v2.0 Unified Planar Area / Ring / Disc / Rect Volumetric Halo
+    bool evalAreas = (areaCount > 0) && (!useExtTileMask || (extTileMask.y >= 0.5));
+    if (evalAreas) {
+        for (int m = 0; m < 16; m++) {
+            if (m >= areaCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.y, m)) continue;
+
+            int base = ALB_AREA_OFFSET + m * 4;
+            vec4 a2 = albFetchVec4(base + 2);
+            float rawVol = abs(a2.w);
+            if (rawVol > 48.0) rawVol -= 64.0;
+            float volW = max(0.0, rawVol - ALB_SIGN_EPS);
+            if (volW <= 1.0e-4) continue;
+
+            vec4 a0 = albFetchVec4(base);
+            vec4 a1 = albFetchVec4(base + 1);
+            vec4 a3 = albFetchVec4(base + 3);
+            float maxR = a0.w;
+            float outerOrHalfW = abs(a1.w);
+
+            // Evaluate single-sided visibility from camera's signed side of the emitter plane (-dot(a0, a1))
+            // so plane-intersection samples (on-plane dot == 0) never bleed on the dark back or dim the emitting front.
+            float sideFade = 1.0;
+            if (a1.w < 0.0) {
+                float sideDot = -dot(a0.xyz, a1.xyz);
+                if (sideDot <= -0.20) continue;
+                sideFade = smoothstep(-0.20, 0.25, sideDot);
+            }
+
+            float s = clamp(dot(a0.xyz, worldRayDir), 0.15, maxRayDist);
+            vec3 samplePt = worldRayDir * s;
+            vec3 emitPt = albVolAreaClosestPoint(samplePt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            float d = length(samplePt - emitPt);
+
+            // Also evaluate clamped ray-plane intersection so oblique rays track wide rings & portals accurately
+            float planeDenom = dot(worldRayDir, a1.xyz);
+            if (abs(planeDenom) > 1.0e-3) {
+                float tPlane = dot(a0.xyz, a1.xyz) / planeDenom;
+                if (tPlane > 0.0) {
+                    float sPlane = clamp(tPlane, 0.15, maxRayDist);
+                    vec3 planePt = worldRayDir * sPlane;
+                    vec3 planeEmitPt = albVolAreaClosestPoint(planePt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+                    float dPlane = length(planePt - planeEmitPt);
+                    if (dPlane < d) {
+                        s = sPlane;
+                        samplePt = planePt;
+                        emitPt = planeEmitPt;
+                        d = dPlane;
+                    }
+                }
+            }
+
+            if (d >= maxR * 0.85) continue;
+
+            float vis = albVolumetricVoxelVisV13(samplePt, emitPt, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+            if (vis <= 0.01) continue;
+
+            float edgeFade = 1.0 - smoothstep(maxR * 0.15, maxR * 0.85, d);
+            float haloR = clamp(maxR * 0.22, 1.1, 6.0);
+            float coreSpread = clamp(outerOrHalfW * 0.6 + 0.45, 0.5, 3.0);
+            float glow = exp(-d / haloR) * 0.13 + exp(-(d * d) / max(coreSpread * coreSpread, 0.25)) * 0.11;
+            float nearFade = smoothstep(0.35, 1.8, s);
+            scatter += a2.rgb * (glow * volW * nearFade * edgeFade * sideFade * vis);
         }
     }
 

@@ -3,7 +3,7 @@
 Python Unit Tests for Arcane Light Bridge Build Adaptation, GLSL Veil/SPIR-V Safety,
 OpenGL/Vulkan Contract Parity, and Declarative Patch Recipes.
 
-Copyright (c) 2026 Aling7788565. All Rights Reserved.
+Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 """
 import json
 import math
@@ -65,7 +65,9 @@ class TestBuildAndGlsl(unittest.TestCase):
 
         for sym in (
             'albFetchVec4', 'albFetchVoxelSlabByte', 'albFetchMacroSlabByte', 'albTestByteBit', 'albTestMaskBit24',
-            'albHasFeatureFlag', 'albFetchTileMask', 'albFetchVoxelToroidal', 'albFetchVoxel',
+            'albHasFeatureFlag', 'albFetchTileMask', 'albFetchExtTileMask',
+            'albFetchXzGridMask0', 'albFetchXzGridMask1',
+            'albFetchVoxelToroidal', 'albFetchVoxel',
             'albSampleDepth', 'albLinearizeDepth', 'albProjectViewToScreen', 'albIsDepthOccluded',
         ):
             self.assertIn(sym, gl_src)
@@ -73,6 +75,8 @@ class TestBuildAndGlsl(unittest.TestCase):
 
         self.assertIn('texelFetch(albLightTex', gl_src)
         self.assertIn('#if __VERSION__ >= 130', gl_src)
+        self.assertIn('/ 8.0', gl_src)
+        self.assertIn('vec4 albData[512]', vk_src)
         self.assertIn('std430', vk_src)
         self.assertIn('sampledDepth - rayDepth', vk_src)
         self.assertIn('0.5 - ndc.y * 0.5', vk_src)
@@ -206,9 +210,9 @@ class TestBuildAndGlsl(unittest.TestCase):
                 got = test_bit_exact_pow2(float(mask), bit, is_mask24=True, ulp_mode=0)
                 self.assertEqual(expected, got, f'albTestMaskBit24 mismatch mask=0x{mask:06X} bit={bit}')
 
-        # 3. Test albHasFeatureFlag across full [0..31] range under exact, -1 ULP, and +1 ULP
-        for flags in range(32):
-            for bit in range(5):
+        # 3. Test albHasFeatureFlag across full ABI v2.0 8-bit [0..255] range under exact, -1 ULP, and +1 ULP
+        for flags in range(256):
+            for bit in range(8):
                 expected = ((flags >> bit) & 1) != 0
                 for ulp_mode in (-1, 0, 1):
                     got = test_bit_exact_pow2(float(flags), bit, is_mask24=False, ulp_mode=ulp_mode)
@@ -351,6 +355,250 @@ class TestBuildAndGlsl(unittest.TestCase):
             adapted,
             'Balanced-paren adaptation must preserve nested parentheses inside fromNamespaceAndPath()',
         )
+
+    def test_abi_v20_spot_and_area_mrp_glsl_math_and_symbols(self):
+        """Verifies ABI v2.0 Spot Cone & Disc/Ring/Rect Analytical MRP functions exist and are NaN-free."""
+        glsl_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'glsl')
+        with open(os.path.join(glsl_dir, 'alb_eval_pbr.glsl'), 'r', encoding='utf-8') as f:
+            pbr_src = f.read()
+        with open(os.path.join(glsl_dir, 'alb_volumetric.glsl'), 'r', encoding='utf-8') as f:
+            vol_src = f.read()
+
+        for fn in ('albSpotConeAttenuation', 'albClampPointToAreaShape', 'albAreaSpecPoint', 'albAreaEffSoftRadius'):
+            self.assertIn(fn, pbr_src, f'Missing ABI v2.0 helper {fn} in alb_eval_pbr.glsl')
+        for fn in ('albVolSpotConeFalloff', 'albVolAreaClosestPoint'):
+            self.assertIn(fn, vol_src, f'Missing ABI v2.0 volumetric helper {fn} in alb_volumetric.glsl')
+        self.assertIn('ALB_REFL_BOUNDS_OFFSET', pbr_src)
+        self.assertIn('albFetchXzGridMask0', pbr_src)
+        self.assertIn('albFetchXzGridMask1', pbr_src)
+
+        def clamp_area(rel, n, t, outer_w, shape_param):
+            d = rel[0]*n[0] + rel[1]*n[1] + rel[2]*n[2]
+            inp = (rel[0] - n[0]*d, rel[1] - n[1]*d, rel[2] - n[2]*d)
+            if shape_param < -1e-4:
+                b = (n[1]*t[2] - n[2]*t[1], n[2]*t[0] - n[0]*t[2], n[0]*t[1] - n[1]*t[0])
+                hh = -shape_param
+                u = max(-outer_w, min(outer_w, inp[0]*t[0] + inp[1]*t[1] + inp[2]*t[2]))
+                v = max(-hh, min(hh, inp[0]*b[0] + inp[1]*b[1] + inp[2]*b[2]))
+                return (t[0]*u + b[0]*v, t[1]*u + b[1]*v, t[2]*u + b[2]*v)
+            r_len = math.sqrt(inp[0]**2 + inp[1]**2 + inp[2]**2)
+            inner_r = max(shape_param, 0.0)
+            if r_len <= 1e-5:
+                return (t[0]*inner_r, t[1]*inner_r, t[2]*inner_r) if inner_r > 1e-4 else (0.0, 0.0, 0.0)
+            cr = max(inner_r, min(outer_w, r_len))
+            s = cr / r_len
+            return (inp[0]*s, inp[1]*s, inp[2]*s)
+
+        # Ring center-axis point (0, -2, 0) under horizontal ring (inner=1.2, outer=2.0) -> clamps cleanly to rim r=1.2
+        p_ring_axis = clamp_area((0.0, -2.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 2.0, 1.2)
+        self.assertAlmostEqual(math.hypot(p_ring_axis[0], p_ring_axis[2]), 1.2, places=5)
+        self.assertAlmostEqual(p_ring_axis[1], 0.0, places=5)
+
+        # Disc center-axis point -> stays at (0, 0, 0)
+        p_disc_axis = clamp_area((0.0, -2.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 2.0, 0.0)
+        self.assertEqual((0.0, 0.0, 0.0), p_disc_axis)
+
+        # Rect clamping (halfW=1.5, halfH=2.5 on XY plane, normal=(0,0,1), tangent=(1,0,0))
+        p_rect = clamp_area((10.0, -8.0, 3.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.5, -2.5)
+        self.assertAlmostEqual(p_rect[0], 1.5, places=5)
+        self.assertAlmostEqual(p_rect[1], -2.5, places=5)
+        self.assertAlmostEqual(p_rect[2], 0.0, places=5)
+
+    def test_abi_v20_audit_glsl_and_ui_regressions(self):
+        """Regression tests for ABI v2.0 audit fixes (H-1, H-2, H-3, M-2, M-5, L-3)."""
+        glsl_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'glsl')
+        with open(os.path.join(glsl_dir, 'alb_eval_pbr.glsl'), 'r', encoding='utf-8') as f:
+            pbr_src = f.read()
+        with open(os.path.join(glsl_dir, 'alb_volumetric.glsl'), 'r', encoding='utf-8') as f:
+            vol_src = f.read()
+        screen_path = os.path.join(
+            ROOT_DIR, 'src', 'main', 'java', 'com', 'frierenflight', 'arcanelight',
+            'client', 'gui', 'PatcherScreen.java'
+        )
+        with open(screen_path, 'r', encoding='utf-8') as f:
+            screen_src = f.read()
+
+        # H-1: Spot volumetric uses interval-clamped stratified [sLo, sHi] + spanRatio (no boundary tap stacking)
+        self.assertIn('float spanRatio = clamp(segSpan / max(2.0 * span, 0.1), 0.0, 1.0);', vol_src)
+        self.assertIn('float sTap = mix(sLo, sHi, frac);', vol_src)
+        self.assertNotIn('float sTap = clamp(sMid + off', vol_src)
+
+        # H-2: albAreaSpecPoint is C1-continuous across planeDist==0 and bounded at grazing angles (<=256)
+        self.assertIn('float tClamped = min(tHit, 256.0);', pbr_src)
+        self.assertIn('float hitBlend = planeBlend * angleBlend * distBlend;', pbr_src)
+        # Mirror reflection Area lights apply smooth sideFade and emitFacing
+        refl_tail = pbr_src[pbr_src.index('vec3 albEvaluateMirrorReflection'):]
+        self.assertIn('sideFade = smoothstep(-0.02, 0.08, sideDot);', refl_tail)
+        self.assertIn('float atten = albWindowAttenuation(dist, maxR, softR + 0.45) * sideFade * emitFacing;', refl_tail)
+
+        # Mathematical C1 continuity check for albAreaSpecPoint across planeDist = +1e-3, 0, -1e-3
+        def smoothstep(e0, e1, x):
+            t = max(0.0, min(1.0, (x - e0) / (e1 - e0)))
+            return t * t * (3.0 - 2.0 * t)
+
+        def area_spec_pt(p_rel, r_dir, center, n_l, t_vec, outer_w, shape_param):
+            denom = r_dir[0]*n_l[0] + r_dir[1]*n_l[1] + r_dir[2]*n_l[2]
+            c_minus_p = (center[0]-p_rel[0], center[1]-p_rel[1], center[2]-p_rel[2])
+            plane_dist = c_minus_p[0]*n_l[0] + c_minus_p[1]*n_l[1] + c_minus_p[2]*n_l[2]
+            t_fb = max(0.0, min(256.0, c_minus_p[0]*r_dir[0] + c_minus_p[1]*r_dir[1] + c_minus_p[2]*r_dir[2]))
+            best = (p_rel[0] + r_dir[0]*t_fb - center[0],
+                    p_rel[1] + r_dir[1]*t_fb - center[1],
+                    p_rel[2] + r_dir[2]*t_fb - center[2])
+            if abs(denom) > 1e-3:
+                t_hit = plane_dist / denom
+                if t_hit > 0.0:
+                    t_c = min(t_hit, 256.0)
+                    hit = (p_rel[0] + r_dir[0]*t_c - center[0],
+                           p_rel[1] + r_dir[1]*t_c - center[1],
+                           p_rel[2] + r_dir[2]*t_c - center[2])
+                    hb = (smoothstep(0.0, 0.12, abs(plane_dist))
+                          * smoothstep(0.001, 0.04, abs(denom))
+                          * (1.0 - smoothstep(96.0, 256.0, t_c)))
+                    best = tuple(best[i] * (1.0 - hb) + hit[i] * hb for i in range(3))
+            # Clamp to ring
+            d = best[0]*n_l[0] + best[1]*n_l[1] + best[2]*n_l[2]
+            inp = (best[0] - n_l[0]*d, best[1] - n_l[1]*d, best[2] - n_l[2]*d)
+            r_len = math.sqrt(inp[0]**2 + inp[1]**2 + inp[2]**2)
+            cr = max(shape_param, min(outer_w, r_len))
+            clamped = (t_vec[0]*shape_param, t_vec[1]*shape_param, t_vec[2]*shape_param) if r_len <= 1e-5 else tuple(inp[i]*cr/r_len for i in range(3))
+            return tuple(center[i] + clamped[i] for i in range(3))
+
+        r_up = (0.6, 0.8, 0.0)
+        p_pos = area_spec_pt((-3.0, -0.001, 0.0), r_up, (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 2.0, 1.2)
+        p_neg = area_spec_pt((-3.0, +0.001, 0.0), r_up, (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 2.0, 1.2)
+        jump = math.sqrt(sum((p_pos[i] - p_neg[i])**2 for i in range(3)))
+        self.assertLess(jump, 0.01, f'albAreaSpecPoint must not tear across planeDist==0 (jump={jump})')
+
+        # H-3: Area volumetric evaluates ray-plane intersection and smooth single-sided fade
+        self.assertIn('float planeDenom = dot(worldRayDir, a1.xyz);', vol_src)
+        self.assertIn('sideFade = smoothstep(-0.20, 0.25, sideDot);', vol_src)
+
+        # M-2: Unit-length Lspec everywhere in alb_eval_pbr.glsl (zero division by clamped specDist)
+        self.assertNotIn('vec3 Lspec = toSpec / specDist;', pbr_src)
+        self.assertEqual(4, pbr_src.count('Lspec = toSpec / rawSpecDist;'))
+
+        # L-3: evalPoints and evalCapsules short-circuit on ptCount > 0 / capCount > 0
+        self.assertEqual(2, pbr_src.count('bool evalPoints = (ptCount > 0) &&'))
+        self.assertEqual(2, pbr_src.count('bool evalCapsules = (capCount > 0) &&'))
+
+        # M-5: PatcherScreen caches settings row count (zero per-frame buildSettingsRows allocation) and ellipsizes banners
+        self.assertNotIn('buildSettingsRows().size()', screen_src)
+        self.assertIn('int totalRows = cachedSettingsRowCount;', screen_src)
+        self.assertIn('ellipsize(bridgeOnStr, maxBannerW)', screen_src)
+        self.assertIn('ellipsize(handoffStr, maxBannerW)', screen_src)
+        self.assertIn('ellipsize(subsysStr, maxBannerW)', screen_src)
+
+    def test_apache2_license_and_maven_api_metadata(self):
+        """Verifies Apache-2.0 LICENSE, attribution NOTICE.txt, pom.xml, and jitpack.yml."""
+        with open(os.path.join(ROOT_DIR, 'LICENSE'), 'r', encoding='utf-8') as f:
+            lic = f.read()
+        with open(os.path.join(ROOT_DIR, 'NOTICE.txt'), 'r', encoding='utf-8') as f:
+            notice = f.read()
+        with open(os.path.join(ROOT_DIR, 'pom.xml'), 'r', encoding='utf-8') as f:
+            pom = f.read()
+        with open(os.path.join(ROOT_DIR, 'jitpack.yml'), 'r', encoding='utf-8') as f:
+            jitpack = f.read()
+
+        self.assertIn('Apache License', lic)
+        self.assertIn('Version 2.0, January 2004', lic)
+        self.assertIn('Copyright 2026 Aling7788565', lic)
+        self.assertIn('Aling7788565', notice)
+        self.assertIn('Apache License, Version 2.0', notice)
+        self.assertIn('<artifactId>arcanelight-api</artifactId>', pom)
+        self.assertIn('<version>1.1.0</version>', pom)
+        self.assertIn('<maven.compiler.release>17</maven.compiler.release>', pom)
+        self.assertIn('<maven.test.skip>true</maven.test.skip>', pom)
+        self.assertIn('com/frierenflight/arcanelight/api/**/*.java', pom)
+        self.assertIn('openjdk17', jitpack)
+
+    def test_mod_logo_manifests_and_root_hygiene(self):
+        """Verifies crisp 512x512 mod icon in resources, manifest logoFile wiring, and clean repo root."""
+        res_logo = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'logo.png')
+        root_logo = os.path.join(ROOT_DIR, 'logo.png')
+        self.assertTrue(os.path.isfile(res_logo), 'Missing src/main/resources/logo.png')
+        self.assertFalse(os.path.exists(root_logo), 'Stray root logo.png must be removed')
+
+        for stale in (
+            'arcanelight_bridge-neoforge-1.21.1-1.0.0.jar',
+            'arcanelight_bridge-forge-1.20.1-1.0.0.jar',
+        ):
+            self.assertFalse(os.path.exists(os.path.join(ROOT_DIR, stale)), f'Stale root JAR remains: {stale}')
+
+        with open(res_logo, 'rb') as f:
+            raw = f.read()
+        self.assertTrue(raw.startswith(b'\x89PNG\r\n\x1a\n'), 'src/main/resources/logo.png is not a valid PNG')
+        self.assertEqual(b'IHDR', raw[12:16], 'PNG missing IHDR header chunk')
+        width, height = struct.unpack('>II', raw[16:24])
+        self.assertGreater(width, 0)
+        self.assertGreater(height, 0)
+        self.assertLessEqual(width, 512, f'logo.png width {width} exceeds 512')
+        self.assertLessEqual(height, 512, f'logo.png height {height} exceeds 512')
+        self.assertLess(len(raw), 400 * 1024, f'logo.png size {len(raw)} bytes exceeds 400 KB target')
+
+        for toml_rel in (
+            os.path.join('src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'),
+            os.path.join('forge', 'src', 'main', 'resources', 'META-INF', 'mods.toml'),
+        ):
+            with open(os.path.join(ROOT_DIR, toml_rel), 'r', encoding='utf-8') as f:
+                toml_text = f.read()
+            self.assertIn('logoFile="logo.png"', toml_text, f'{toml_rel} missing logoFile="logo.png"')
+
+    def test_gitattributes_clean_pom_and_build_script_hygiene(self):
+        """Verifies .gitattributes LF rules, clean pom.xml source-plugin includes, and build_multiloader.py hardening."""
+        gitattr_path = os.path.join(ROOT_DIR, '.gitattributes')
+        self.assertTrue(os.path.isfile(gitattr_path), 'Missing .gitattributes')
+        with open(gitattr_path, 'r', encoding='utf-8') as f:
+            gitattr = f.read()
+        self.assertIn('* text=auto eol=lf', gitattr)
+        for bin_rule in ('*.png binary', '*.jar binary', '*.zip binary'):
+            self.assertIn(bin_rule, gitattr)
+
+        with open(os.path.join(ROOT_DIR, 'pom.xml'), 'r', encoding='utf-8') as f:
+            pom = f.read()
+        src_plugin_m = re.search(
+            r'<artifactId>maven-source-plugin</artifactId>.*?</plugin>', pom, re.S
+        )
+        self.assertIsNotNone(src_plugin_m, 'Missing maven-source-plugin block in pom.xml')
+        src_plugin = src_plugin_m.group(0)
+        self.assertIn('<include>com/frierenflight/arcanelight/api/**/*.java</include>', src_plugin)
+        self.assertNotIn('META-INF/LICENSE', src_plugin)
+        self.assertNotIn('META-INF/NOTICE.txt', src_plugin)
+
+        with open(os.path.join(ROOT_DIR, 'build_multiloader.py'), 'r', encoding='utf-8') as f:
+            bs = f.read()
+        self.assertNotIn("'-source', '17', '-target', '17'", bs)
+        self.assertIn("'--release', '17'", bs)
+        self.assertIn("title='arcanelight-api'", bs)
+        self.assertIn('os.path.relpath(jf, api_src_dir)', bs)
+        self.assertIn("'logo.png' not in names", bs)
+        self.assertIn('\'logoFile="logo.png"\' in mc', bs)
+
+    def test_localization_percent_s_consistency_and_parity(self):
+        """Verifies EN/TH exact 63-key parity, standardized %s format specifiers (0 %d), and polished copy."""
+        lang_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'lang')
+        with open(os.path.join(lang_dir, 'en_us.json'), 'r', encoding='utf-8') as f:
+            en = json.load(f)
+        with open(os.path.join(lang_dir, 'th_th.json'), 'r', encoding='utf-8') as f:
+            th = json.load(f)
+
+        self.assertEqual(63, len(en), f'Expected 63 keys in en_us.json, got {len(en)}')
+        self.assertEqual(list(en.keys()), list(th.keys()), 'EN/TH key set or ordering mismatch')
+
+        fmt_re = re.compile(r'%(?:\d+\$)?[sd%]')
+        for k in en:
+            ev, tv = en[k], th[k]
+            self.assertTrue(isinstance(ev, str) and ev.strip(), f'Blank EN value for {k}')
+            self.assertTrue(isinstance(tv, str) and tv.strip(), f'Blank TH value for {k}')
+            self.assertNotIn('%d', ev, f'Legacy %d specifier remaining in en_us.json[{k}]')
+            self.assertNotIn('%d', tv, f'Legacy %d specifier remaining in th_th.json[{k}]')
+            self.assertEqual(fmt_re.findall(ev), fmt_re.findall(tv), f'Format specifier mismatch for {k}')
+
+        self.assertIn('%s ticks, lights packed, Voxel %s', en['gui.arcanelight_bridge.probe.passed'])
+        self.assertIn('%s ticks, Point+Beam+Spot+Ring packed, Voxel %s', en['gui.arcanelight_bridge.probe.passed_v2'])
+        self.assertIn('%s ทิก, ส่งแสงสำเร็จ, Voxel %s', th['gui.arcanelight_bridge.probe.passed'])
+        self.assertIn('%s ทิก, ส่ง Point+Beam+Spot+Ring สำเร็จ, Voxel %s', th['gui.arcanelight_bridge.probe.passed_v2'])
+        self.assertIn('ที่แพตช์แล้ว', th['gui.arcanelight_bridge.probe.inactive'])
+        self.assertNotIn('ที่รองรับ', th['gui.arcanelight_bridge.probe.inactive'])
 
 
 if __name__ == '__main__':

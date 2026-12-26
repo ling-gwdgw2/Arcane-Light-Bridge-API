@@ -1,9 +1,9 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
-// Arcane Light Bridge — OpenGL 3.3+ Backend Binding (ABI v1.3: Iris 1.21.1 / Oculus 1.20.1 / macOS)
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
+// Arcane Light Bridge — OpenGL 3.3+ Backend Binding (ABI v2.0: Iris 1.21.1 / Oculus 1.20.1 / macOS)
 // Supports GLSL 120 (Bliss / BSL / MakeUp) AND GLSL 130/150/330/400+ (Complementary / Solas / Photon).
 // Binds (strictly 2 samplers — safe for macOS 16-sampler limit):
-//   - albLightTex: 64x4 GL_RGBA32F dynamic light + 8x6 screen-tile buffer (arcanelight_bridge:dynamic/light_data)
-//   - albVoxelTex: 256x130 GL_R8 64x64x64 Toroidal 8-Y-bit-packed voxel atlas + 4x4x4 macro rows (128..129)
+//   - albLightTex: 64x8 GL_RGBA32F (8 KB) dynamic light + 8x6 Screen-Tile + 6x6 World-XZ Grid (arcanelight_bridge:dynamic/light_data)
+//   - albVoxelTex: 256x130 GL_R8 (33.28 KB) 64x64x64 Toroidal 8-Y-bit-packed voxel atlas + 4x4x4 macro rows (128..129)
 
 #ifndef ALB_BINDING_GLSL
 #define ALB_BINDING_GLSL
@@ -17,7 +17,7 @@ vec4 albFetchVec4(int idx) {
 #if __VERSION__ >= 130
     return texelFetch(albLightTex, ivec2(col, row), 0);
 #else
-    vec2 uv = vec2((float(col) + 0.5) / 64.0, (float(row) + 0.5) / 4.0);
+    vec2 uv = vec2((float(col) + 0.5) / 64.0, (float(row) + 0.5) / 8.0);
     return texture2D(albLightTex, uv);
 #endif
 }
@@ -37,7 +37,7 @@ float albFetchVoxelSlabByte(int tx, int slabY, int tz) {
     return floor(raw * 255.0 + 0.5);
 }
 
-// ABI v1.3: Fetches one 4x4x4 macro-occupancy byte (8 macro-Y layers, 0.0..255.0) from rows 128..129
+// ABI v1.3+: Fetches one 4x4x4 macro-occupancy byte (8 macro-Y layers, 0.0..255.0) from rows 128..129
 // mx, mz in [0..15], macroSlabY in [0..1] (0 = my 0..7, 1 = my 8..15)
 float albFetchMacroSlabByte(int mx, int macroSlabY, int mz) {
     int px = mz * 16 + mx;
@@ -85,7 +85,7 @@ bool albTestMaskBit24(float maskVal, int bit) {
 #endif
 }
 
-// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..31])
+// Checks single power-of-two feature flag bit in Slot 195.w (flagsVal in [0..255])
 bool albHasFeatureFlag(float flagsVal, int bitIndex) {
 #if __VERSION__ >= 130
     return (int(flagsVal + 0.5) & (1 << bitIndex)) != 0;
@@ -102,7 +102,7 @@ bool albHasFeatureFlag(float flagsVal, int bitIndex) {
 #endif
 }
 
-// Fetches 8x6 Screen-Space Tile Bitmask (Slots 196..243) in OpenGL bottom-up UV [0..1]
+// Fetches 8x6 Screen-Space Tile Bitmask for Point & Capsule (Slots 196..243) in OpenGL bottom-up UV [0..1]
 vec4 albFetchTileMask(vec2 screenUv) {
     int tx = int(floor(clamp(screenUv.x, 0.0, 0.9999) * 8.0));
     int ty = int(floor(clamp(screenUv.y, 0.0, 0.9999) * 6.0));
@@ -111,6 +111,57 @@ vec4 albFetchTileMask(vec2 screenUv) {
     if (ty < 0) ty = 0;
     if (ty > 5) ty = 5;
     return albFetchVec4(196 + ty * 8 + tx);
+}
+
+// ABI v2.0: Fetches 8x6 Extended Screen-Space Tile Bitmask for Spot & Area/Ring (Slots 384..431)
+vec4 albFetchExtTileMask(vec2 screenUv) {
+    int tx = int(floor(clamp(screenUv.x, 0.0, 0.9999) * 8.0));
+    int ty = int(floor(clamp(screenUv.y, 0.0, 0.9999) * 6.0));
+    if (tx < 0) tx = 0;
+    if (tx > 7) tx = 7;
+    if (ty < 0) ty = 0;
+    if (ty > 5) ty = 5;
+    return albFetchVec4(384 + ty * 8 + tx);
+}
+
+// ABI v2.0: Fetches 6x6 World-XZ Coarse Grid cell vec0 (ptLo, ptHi, capLo, capHi) from Slots 432..503.
+// Returns vec4(-1.0) if posRelXz lies outside the grid bounds (signals conservative unfiltered fallback).
+vec4 albFetchXzGridMask0(vec2 posRelXz, vec4 xzMeta) {
+    if (xzMeta.z <= 1.0e-6) {
+        return vec4(-1.0);
+    }
+    float fx = (posRelXz.x - xzMeta.x) * xzMeta.z;
+    float fz = (posRelXz.y - xzMeta.y) * xzMeta.z;
+    if (!(fx >= 0.0 && fx < 6.0 && fz >= 0.0 && fz < 6.0)) {
+        return vec4(-1.0);
+    }
+    int gx = int(floor(fx));
+    int gz = int(floor(fz));
+    if (gx < 0 || gx >= 6 || gz < 0 || gz >= 6) {
+        return vec4(-1.0);
+    }
+    int cellIdx = gz * 6 + gx;
+    return albFetchVec4(432 + cellIdx * 2);
+}
+
+// ABI v2.0: Fetches 6x6 World-XZ Coarse Grid cell vec1 (spotMask16, areaMask16, 0, 0) from Slots 432..503.
+// Returns vec4(-1.0) if posRelXz lies outside the grid bounds.
+vec4 albFetchXzGridMask1(vec2 posRelXz, vec4 xzMeta) {
+    if (xzMeta.z <= 1.0e-6) {
+        return vec4(-1.0);
+    }
+    float fx = (posRelXz.x - xzMeta.x) * xzMeta.z;
+    float fz = (posRelXz.y - xzMeta.y) * xzMeta.z;
+    if (!(fx >= 0.0 && fx < 6.0 && fz >= 0.0 && fz < 6.0)) {
+        return vec4(-1.0);
+    }
+    int gx = int(floor(fx));
+    int gz = int(floor(fz));
+    if (gx < 0 || gx >= 6 || gz < 0 || gz >= 6) {
+        return vec4(-1.0);
+    }
+    int cellIdx = gz * 6 + gx;
+    return albFetchVec4(432 + cellIdx * 2 + 1);
 }
 
 // Toroidal 64x64x64 voxel lookup (camera-centered vx, vy, vz in [0..63])

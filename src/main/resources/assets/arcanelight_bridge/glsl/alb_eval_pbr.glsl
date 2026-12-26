@@ -1,7 +1,7 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 // Arcane Light Bridge — Shared Pure-Math Linear HDR PBR, 64x64x64 Toroidal 8-Y-Bit-Packed 2-Level
 // 4x4x4 Macro-Skip 3D DDA Voxel Shadows, Adaptive Soft Penumbra Shadows, 8x6 Screen-Tile Bitmask
-// Culling, 3-Tier Shadow Policy, Linear View-Z Contact Shadows, and Mirror Reflections (ABI v1.3).
+// Culling, 6x6 World-XZ Reflection Grid, Spot & Planar Area/Ring/Disc/Rect Lights (ABI v2.0).
 // 100% compatible with GLSL 120 (Bliss/BSL/MakeUp), GLSL 130+ (Complementary/Solas/Photon), and Vulkan 450 SPIR-V.
 // Veil-AST safe: zero parenthesized ternaries inside arithmetic/comparison expressions.
 
@@ -18,6 +18,11 @@ const int ALB_VOXEL_META1_OFFSET = 195;
 const int ALB_GLOBAL_BOUNDS_OFFSET = 244;
 const int ALB_VIEWPORT_META_OFFSET = 245;
 const int ALB_POINT_VOL_WEIGHTS_OFFSET = 246;
+const int ALB_HEADER2_OFFSET = 247;
+const int ALB_XZ_GRID_META_OFFSET = 248;
+const int ALB_REFL_BOUNDS_OFFSET = 249;
+const int ALB_SPOT_OFFSET = 256;
+const int ALB_AREA_OFFSET = 320;
 const float ALB_SIGN_EPS = 0.001;
 #endif
 const float ALB_PI = 3.14159265;
@@ -511,6 +516,162 @@ vec3 albClosestPointOnSegmentToRay(vec3 a, vec3 b, vec3 R) {
     return bestP;
 }
 
+// ABI v2.0: Guarded Spot Light cone falloff (GLSL 120 / SPIR-V safe, strictly prevents pow(0.0, y) NaN)
+float albSpotConeAttenuation(vec3 L_toSpot, vec3 spotDir, float cosOuter, float cosInner, float penumbraExp) {
+    float cosTheta = dot(-L_toSpot, spotDir);
+    if (cosTheta <= cosOuter) {
+        return 0.0;
+    }
+    float raw = clamp((cosTheta - cosOuter) / max(cosInner - cosOuter, 1.0e-4), 0.0, 1.0);
+    float smoothCone = raw * raw * (3.0 - 2.0 * raw);
+    if (smoothCone <= 1.0e-4) {
+        return 0.0;
+    }
+    if (abs(penumbraExp - 1.0) <= 0.02) {
+        return smoothCone;
+    }
+    return pow(smoothCone, penumbraExp);
+}
+
+// ABI v2.0: Clamps a vector relative to emitter center onto a planar Disc (shapeParam==0),
+// hollow Ring / Magic Circle (shapeParam>0), or oriented Rect (shapeParam<0).
+vec3 albClampPointToAreaShape(vec3 relToCenter, vec3 N_l, vec3 T, float outerOrHalfW, float shapeParam) {
+    vec3 inPlane = relToCenter - N_l * dot(relToCenter, N_l);
+    if (shapeParam < -1.0e-4) {
+        vec3 B = cross(N_l, T);
+        float halfH = -shapeParam;
+        float u = clamp(dot(inPlane, T), -outerOrHalfW, outerOrHalfW);
+        float v = clamp(dot(inPlane, B), -halfH, halfH);
+        return T * u + B * v;
+    }
+    float rLen = length(inPlane);
+    float innerR = max(shapeParam, 0.0);
+    if (rLen <= 1.0e-5) {
+        if (innerR > 1.0e-4) {
+            return T * innerR;
+        }
+        return vec3(0.0);
+    }
+    float clampedR = clamp(rLen, innerR, outerOrHalfW);
+    return inPlane * (clampedR / rLen);
+}
+
+// ABI v2.0: Analytical Most Representative Point (MRP) on Disc / Ring / Rect for GGX specular & mirror reflection
+// C1-continuous across planeDist == 0 and grazing reflection rays (prevents water-wave specular tear & FP32 blowup)
+vec3 albAreaSpecPoint(vec3 pRel, vec3 R, vec3 center, vec3 N_l, vec3 T, float outerOrHalfW, float shapeParam) {
+    float denom = dot(R, N_l);
+    float planeDist = dot(center - pRel, N_l);
+    float tFallback = clamp(dot(center - pRel, R), 0.0, 256.0);
+    vec3 bestRel = (pRel + R * tFallback) - center;
+
+    if (abs(denom) > 1.0e-3) {
+        float tHit = planeDist / denom;
+        if (tHit > 0.0) {
+            float tClamped = min(tHit, 256.0);
+            vec3 hitRel = (pRel + R * tClamped) - center;
+            float planeBlend = smoothstep(0.0, 0.12, abs(planeDist));
+            float angleBlend = smoothstep(0.001, 0.04, abs(denom));
+            float distBlend = 1.0 - smoothstep(96.0, 256.0, tClamped);
+            float hitBlend = planeBlend * angleBlend * distBlend;
+            bestRel = mix(bestRel, hitRel, hitBlend);
+        }
+    }
+    return center + albClampPointToAreaShape(bestRel, N_l, T, outerOrHalfW, shapeParam);
+}
+
+// ABI v2.0: Representative emitter soft radius for Karis specular normalization & distance attenuation
+float albAreaEffSoftRadius(float outerOrHalfW, float shapeParam) {
+    if (shapeParam < -1.0e-4) {
+        return clamp(min(outerOrHalfW, -shapeParam) * 0.55, 0.12, 2.5);
+    }
+    if (shapeParam > 1.0e-4) {
+        float rimHalf = max(outerOrHalfW - shapeParam, 0.0) * 0.5;
+        return clamp(rimHalf + 0.18, 0.12, 1.8);
+    }
+    return clamp(outerOrHalfW * 0.55, 0.12, 2.5);
+}
+
+// Shifts grazing or horizon-clamped Capsule diffuse representative points into the above-horizon
+// portion of [segA, segB] so horizontal floors beneath ground-impact vertical beams illuminate smoothly.
+vec3 albCapsuleDiffusePoint(vec3 segA, vec3 segB, vec3 N, vec3 toClosest, float rawDist) {
+    float hA = dot(N, segA);
+    float hB = dot(N, segB);
+    if (hA <= 0.0 && hB <= 0.0) {
+        return toClosest;
+    }
+    float rawNDotL = dot(N, toClosest) / rawDist;
+    if (rawNDotL >= 0.5) {
+        return toClosest;
+    }
+    vec3 ab = segB - segA;
+    float abLenSq = dot(ab, ab);
+    if (abLenSq <= 1.0e-5) {
+        return toClosest;
+    }
+    vec3 clipA = segA;
+    vec3 clipB = segB;
+    if (hA < 0.0) {
+        float tClip = clamp(-hA / max(hB - hA, 1.0e-5), 0.0, 1.0);
+        clipA = segA + ab * tClip;
+    } else if (hB < 0.0) {
+        float tClip = clamp(hA / max(hA - hB, 1.0e-5), 0.0, 1.0);
+        clipB = segA + ab * tClip;
+    }
+    vec3 clipAb = clipB - clipA;
+    float clipLenSq = dot(clipAb, clipAb);
+    if (clipLenSq <= 1.0e-5) {
+        if (hB > hA) {
+            return clipB;
+        }
+        return clipA;
+    }
+    float liftW = 1.0 - smoothstep(0.0, 0.5, max(rawNDotL, 0.0));
+    float lift = min(rawDist * 0.55 + 0.15, 2.0) * liftW;
+    float uLift = clamp(dot(N * lift - clipA, clipAb) / clipLenSq, 0.0, 1.0);
+    return clipA + clipAb * uLift;
+}
+
+// Shifts grazing or horizon-clamped Area diffuse representative points into the above-horizon
+// portion of a Disc / Ring / Rect so horizontal floors beneath standing vertical portals illuminate smoothly.
+vec3 albAreaDiffusePoint(
+    vec3 playerPos, vec3 N, vec3 center, vec3 N_l, vec3 T,
+    float outerOrHalfW, float shapeParam, vec3 closestOnShape, float rawDist
+) {
+    vec3 toClosest = closestOnShape - playerPos;
+    float rawNDotL = dot(N, toClosest) / rawDist;
+    if (rawNDotL >= 0.5) {
+        return closestOnShape;
+    }
+    float shapeExtent = outerOrHalfW;
+    if (shapeParam < -1.0e-4) {
+        shapeExtent = max(outerOrHalfW, -shapeParam);
+    }
+    float liftW = 1.0 - smoothstep(0.0, 0.5, max(rawNDotL, 0.0));
+    float lift = min(rawDist * 0.55 + 0.15, min(shapeExtent, 1.5)) * liftW;
+    vec3 diffOnShape = closestOnShape;
+    vec3 liftedOnShape = center + albClampPointToAreaShape(
+        (playerPos + N * lift) - center, N_l, T, outerOrHalfW, shapeParam
+    );
+    if (dot(N, liftedOnShape - playerPos) > dot(N, toClosest)) {
+        diffOnShape = liftedOnShape;
+    }
+    if (shapeParam > 1.0e-4) {
+        vec3 curTo = diffOnShape - playerPos;
+        float curLen = sqrt(max(dot(curTo, curTo), 1.0e-6));
+        float curNDotL = dot(N, curTo) / curLen;
+        if (curNDotL < 0.25) {
+            vec3 highOnShape = center + albClampPointToAreaShape(
+                (playerPos + N * (shapeExtent * 2.0)) - center, N_l, T, outerOrHalfW, shapeParam
+            );
+            if (dot(N, highOnShape - playerPos) > dot(N, curTo)) {
+                float ringBlend = (1.0 - smoothstep(0.0, 0.25, max(curNDotL, 0.0))) * liftW;
+                diffOnShape = mix(diffOnShape, highOnShape, ringBlend);
+            }
+        }
+    }
+    return diffOnShape;
+}
+
 // ============================================================================
 // ENTRYPOINT A: True Deferred PBR + Tile Culling + 3-Tier Voxel/Contact Shadows (Bliss & Photon)
 // Supports separate geometric face normal (geoWorldNormal) and TAAU sub-viewport depthScale!
@@ -525,18 +686,25 @@ vec3 albEvaluateDeferredPbrGeoScaled(
         return vec3(0.0);
     }
 
-    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
-    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
-    if (ptCount <= 0 && capCount <= 0) {
-        return vec3(0.0);
-    }
-
-    // Hoist all ABI v1.3 metadata once per fragment
+    // Hoist ABI v2.0 metadata once per fragment
     vec4 vMeta0 = albFetchVec4(ALB_VOXEL_META_OFFSET);
     vec4 vMeta1 = albFetchVec4(ALB_VOXEL_META1_OFFSET);
     vec4 vpMeta = albFetchVec4(ALB_VIEWPORT_META_OFFSET);
 
-    // Stage 1 Early-Out: Global Active Light Bounding Sphere (Slot 244)
+    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
+    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
+    int spotCount = 0;
+    int areaCount = 0;
+    if (albHasFeatureFlag(vMeta1.w, 5)) {
+        vec4 h2 = albFetchVec4(ALB_HEADER2_OFFSET);
+        spotCount = int(clamp(h2.y + 0.5, 0.0, 16.0));
+        areaCount = int(clamp(h2.z + 0.5, 0.0, 16.0));
+    }
+    if (ptCount <= 0 && capCount <= 0 && spotCount <= 0 && areaCount <= 0) {
+        return vec3(0.0);
+    }
+
+    // Stage 1 Early-Out: Global Active Light Bounding Sphere (Slot 244, covers all 4 light types)
     if (albHasFeatureFlag(vMeta1.w, 2)) {
         vec4 gBounds = albFetchVec4(ALB_GLOBAL_BOUNDS_OFFSET);
         vec3 toB = playerPos - gBounds.xyz;
@@ -545,13 +713,25 @@ vec3 albEvaluateDeferredPbrGeoScaled(
         }
     }
 
-    // Stage 2 Early-Out: 8x6 Screen-Space Tile Bitmask (Slots 196..243)
+    // Stage 2 Early-Out: 8x6 Screen-Space Tile Bitmasks (Slots 196..243 + Extended Slots 384..431)
     bool useTileMask = albHasFeatureFlag(vMeta1.w, 0) && vpMeta.x > 1.0e-6 && vpMeta.y > 1.0e-6;
+    bool useExtTileMask = useTileMask && albHasFeatureFlag(vMeta1.w, 7);
     vec4 tileMask = vec4(0.0);
+    vec4 extTileMask = vec4(0.0);
     if (useTileMask) {
         vec2 screenUv = clamp(fragCoord * vpMeta.xy, vec2(0.0), vec2(0.9999));
         tileMask = albFetchTileMask(screenUv);
-        if (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5) {
+        bool ptCapEmpty = (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5);
+        bool extEmpty = true;
+        if (spotCount > 0 || areaCount > 0) {
+            if (useExtTileMask) {
+                extTileMask = albFetchExtTileMask(screenUv);
+                extEmpty = (extTileMask.x < 0.5 && extTileMask.y < 0.5);
+            } else {
+                extEmpty = false;
+            }
+        }
+        if (ptCapEmpty && extEmpty) {
             return vec3(0.0);
         }
     }
@@ -584,7 +764,7 @@ vec3 albEvaluateDeferredPbrGeoScaled(
     mat3 mvRot = mat3(mvMat);
 
     // 1. Point Lights
-    bool evalPoints = !useTileMask || (tileMask.x >= 0.5 || tileMask.y >= 0.5);
+    bool evalPoints = (ptCount > 0) && (!useTileMask || (tileMask.x >= 0.5 || tileMask.y >= 0.5));
     if (evalPoints) {
         for (int i = 0; i < 48; i++) {
             if (i >= ptCount) break;
@@ -645,7 +825,7 @@ vec3 albEvaluateDeferredPbrGeoScaled(
     }
 
     // 2. Capsule / Beam Segment Lights
-    bool evalCapsules = !useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5);
+    bool evalCapsules = (capCount > 0) && (!useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5));
     if (evalCapsules) {
         int capSecCap = 0;
         if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
@@ -676,19 +856,24 @@ vec3 albEvaluateDeferredPbrGeoScaled(
                 segU = clamp(-dot(segA, ab) / abLenSq, 0.0, 1.0);
             }
             vec3 toClosest = segA + ab * segU;
-            float distSq = dot(toClosest, toClosest);
+            float rawDistSq = dot(toClosest, toClosest);
+            if (rawDistSq >= maxR * maxR) continue;
+
+            float rawDist = sqrt(max(rawDistSq, 1.0e-6));
+            vec3 toDiff = albCapsuleDiffusePoint(segA, segB, N, toClosest, rawDist);
+            float distSq = dot(toDiff, toDiff);
             if (distSq >= maxR * maxR) continue;
 
             vec4 c2 = albFetchVec4(base + 2);
             float dist = sqrt(max(distSq, 1.0e-6));
-            vec3 Ldiff = toClosest / dist;
+            vec3 Ldiff = toDiff / dist;
             float nDotL = dot(N, Ldiff);
             if (nDotL <= 0.0 || dot(geoN, Ldiff) <= -0.02) continue;
 
             float coreR = abs(c1.w);
             float darkMask = 1.0;
             if (c1.w < 0.0) {
-                darkMask = smoothstep(coreR * 0.72, coreR * 1.45, dist);
+                darkMask = smoothstep(coreR * 0.72, coreR * 1.45, rawDist);
             }
 
             float atten = albWindowAttenuation(dist, maxR, coreR + 0.40);
@@ -698,30 +883,182 @@ vec3 albEvaluateDeferredPbrGeoScaled(
             bool capCastShadow = (c2.w >= -48.0);
             float vis = 1.0;
             if (shadowSteps > 0 && capCastShadow) {
-                vec3 closestWorld = playerPos + toClosest;
+                vec3 diffWorld = playerPos + toDiff;
                 if (c2.w > 0.0) {
                     bool useSoftCap = softVoxelOn && (j < 2);
                     vis = albSoftVoxelShadowV13(
-                        playerPos, geoN, closestWorld, coreR + 0.25, 48,
+                        playerPos, geoN, diffWorld, coreR + 0.25, 48,
                         vMeta0, origModX, origModY, origModZ,
                         macroSkipOn, useSoftCap, staticDither
                     );
                     if (vis <= 0.01) continue;
-                    vec3 lightView = viewPos + mvRot * toClosest;
+                    vec3 lightView = viewPos + mvRot * toDiff;
                     vis *= albContactShadowScaled(viewPos, viewNormal, lightView, depthSampler, projMat, shadowSteps, staticDither, depthScale);
                 } else if (secVoxelOn && capSecCap > 0 && j < capSecCap && dist < secMaxDist) {
-                    float rawVis = albVoxelShadowV13(playerPos, geoN, closestWorld, coreR + 0.25, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    float rawVis = albVoxelShadowV13(playerPos, geoN, diffWorld, coreR + 0.25, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
                     vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
                     if (vis <= 0.01) continue;
                 }
             }
 
             vec3 toSpec = albClosestPointOnSegmentToRay(segA, segB, R);
-            float specDist = max(length(toSpec), 0.15);
-            vec3 Lspec = toSpec / specDist;
+            float rawSpecDist = length(toSpec);
+            float specDist = max(rawSpecDist, 0.15);
+            vec3 Lspec = Ldiff;
+            if (rawSpecDist > 1.0e-4) {
+                Lspec = toSpec / rawSpecDist;
+            }
 
             vec3 brdf = albEvalBrdf(N, V, Ldiff, Lspec, linearAlbedo, roughness, f0, metallic, coreR, specDist, specScale);
             totalRadiance += c2.rgb * (brdf * atten * vis * darkMask * 22.0);
+        }
+    }
+
+    // 3. ABI v2.0 Directional Spot Lights (Deferred PBR + Cone Falloff + Soft Voxel & Contact Shadows)
+    bool evalSpots = (spotCount > 0) && (!useExtTileMask || (extTileMask.x >= 0.5));
+    if (evalSpots) {
+        int spotSecCap = 0;
+        if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
+            spotSecCap = (secCap + 1) / 2;
+        }
+        for (int k = 0; k < 16; k++) {
+            if (k >= spotCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.x, k)) continue;
+
+            int base = ALB_SPOT_OFFSET + k * 4;
+            vec4 s0 = albFetchVec4(base);
+            float maxR = s0.w;
+            vec3 toL = s0.xyz - playerPos;
+            float distSq = dot(toL, toL);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 L = toL / dist;
+            float nDotL = dot(N, L);
+            if (nDotL <= 0.0 || dot(geoN, L) <= -0.02) continue;
+
+            vec4 s1 = albFetchVec4(base + 1);
+            vec4 s3 = albFetchVec4(base + 3);
+            float coneAtt = albSpotConeAttenuation(L, s1.xyz, s1.w, s3.x, s3.z);
+            if (coneAtt <= 1.0e-4) continue;
+
+            vec4 s2 = albFetchVec4(base + 2);
+            float softR = max(s3.y, 0.05);
+            float atten = albWindowAttenuation(dist, maxR, softR) * coneAtt;
+            float peakRgb = max(s2.r, max(s2.g, s2.b));
+            if (peakRgb * atten * max(nDotL, 0.08) < ALB_LUM_CUTOFF) continue;
+
+            bool spCastShadow = (s2.w >= -48.0);
+            float vis = 1.0;
+            if (shadowSteps > 0 && spCastShadow) {
+                if (s2.w > 0.0) {
+                    bool useSoftSp = softVoxelOn && (k < 2);
+                    vis = albSoftVoxelShadowV13(
+                        playerPos, geoN, s0.xyz, softR, 48,
+                        vMeta0, origModX, origModY, origModZ,
+                        macroSkipOn, useSoftSp, staticDither
+                    );
+                    if (vis <= 0.01) continue;
+                    vec3 lightView = viewPos + mvRot * toL;
+                    vis *= albContactShadowScaled(viewPos, viewNormal, lightView, depthSampler, projMat, shadowSteps, staticDither, depthScale);
+                } else if (secVoxelOn && spotSecCap > 0 && k < spotSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, geoN, s0.xyz, softR, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (vis <= 0.01) continue;
+                }
+            }
+
+            vec3 brdf = albEvalBrdf(N, V, L, L, linearAlbedo, roughness, f0, metallic, softR, dist, specScale);
+            totalRadiance += s2.rgb * (brdf * atten * vis * 24.0);
+        }
+    }
+
+    // 4. ABI v2.0 Unified Planar Area / Ring / Disc / Rect Lights (Analytical MRP + Shadows)
+    bool evalAreas = (areaCount > 0) && (!useExtTileMask || (extTileMask.y >= 0.5));
+    if (evalAreas) {
+        int areaSecCap = 0;
+        if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
+            areaSecCap = (secCap + 1) / 2;
+        }
+        for (int m = 0; m < 16; m++) {
+            if (m >= areaCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.y, m)) continue;
+
+            int base = ALB_AREA_OFFSET + m * 4;
+            vec4 a0 = albFetchVec4(base);
+            vec4 a1 = albFetchVec4(base + 1);
+            vec4 a3 = albFetchVec4(base + 3);
+            float maxR = a0.w;
+            float outerOrHalfW = abs(a1.w);
+
+            float sideDot = dot(playerPos - a0.xyz, a1.xyz);
+            float sideFade = 1.0;
+            if (a1.w < 0.0) {
+                if (sideDot <= -0.02) continue;
+                sideFade = smoothstep(-0.02, 0.08, sideDot);
+            }
+
+            vec3 closestOnShape = a0.xyz + albClampPointToAreaShape(playerPos - a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            vec3 toClosest = closestOnShape - playerPos;
+            float rawDistSq = dot(toClosest, toClosest);
+            if (rawDistSq >= maxR * maxR) continue;
+
+            float rawDist = sqrt(max(rawDistSq, 1.0e-6));
+            vec3 diffOnShape = albAreaDiffusePoint(
+                playerPos, N, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w, closestOnShape, rawDist
+            );
+            vec3 toDiff = diffOnShape - playerPos;
+            float distSq = dot(toDiff, toDiff);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 Ldiff = toDiff / dist;
+            float nDotL = dot(N, Ldiff);
+            if (nDotL <= 0.0 || dot(geoN, Ldiff) <= -0.02) continue;
+
+            float emitCos = abs(dot(Ldiff, a1.xyz));
+            float emitFacing = mix(0.38, 1.0, emitCos);
+            if (a1.w < 0.0) {
+                emitFacing = mix(0.15, 1.0, clamp(dot(-Ldiff, a1.xyz), 0.0, 1.0));
+            }
+
+            vec4 a2 = albFetchVec4(base + 2);
+            float softR = albAreaEffSoftRadius(outerOrHalfW, a3.w);
+            float atten = albWindowAttenuation(dist, maxR, softR + 0.25) * sideFade * emitFacing;
+            float peakRgb = max(a2.r, max(a2.g, a2.b));
+            if (peakRgb * atten * max(nDotL, 0.08) < ALB_LUM_CUTOFF) continue;
+
+            bool arCastShadow = (a2.w >= -48.0);
+            float vis = 1.0;
+            if (shadowSteps > 0 && arCastShadow) {
+                if (a2.w > 0.0) {
+                    bool useSoftAr = softVoxelOn && (m < 2);
+                    vis = albSoftVoxelShadowV13(
+                        playerPos, geoN, diffOnShape, softR, 48,
+                        vMeta0, origModX, origModY, origModZ,
+                        macroSkipOn, useSoftAr, staticDither
+                    );
+                    if (vis <= 0.01) continue;
+                    vec3 lightView = viewPos + mvRot * toDiff;
+                    vis *= albContactShadowScaled(viewPos, viewNormal, lightView, depthSampler, projMat, shadowSteps, staticDither, depthScale);
+                } else if (secVoxelOn && areaSecCap > 0 && m < areaSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, geoN, diffOnShape, softR, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (vis <= 0.01) continue;
+                }
+            }
+
+            vec3 specPt = albAreaSpecPoint(playerPos, R, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            vec3 toSpec = specPt - playerPos;
+            float rawSpecDist = length(toSpec);
+            float specDist = max(rawSpecDist, 0.15);
+            vec3 Lspec = Ldiff;
+            if (rawSpecDist > 1.0e-4) {
+                Lspec = toSpec / rawSpecDist;
+            }
+
+            vec3 brdf = albEvalBrdf(N, V, Ldiff, Lspec, linearAlbedo, roughness, f0, metallic, softR, specDist, specScale);
+            totalRadiance += a2.rgb * (brdf * atten * vis * 22.0);
         }
     }
 
@@ -767,15 +1104,22 @@ vec3 albEvaluateForwardPbrUv(
         return vec3(0.0);
     }
 
-    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
-    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
-    if (ptCount <= 0 && capCount <= 0) {
-        return vec3(0.0);
-    }
-
     vec4 vMeta0 = albFetchVec4(ALB_VOXEL_META_OFFSET);
     vec4 vMeta1 = albFetchVec4(ALB_VOXEL_META1_OFFSET);
     vec4 vpMeta = albFetchVec4(ALB_VIEWPORT_META_OFFSET);
+
+    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
+    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
+    int spotCount = 0;
+    int areaCount = 0;
+    if (albHasFeatureFlag(vMeta1.w, 5)) {
+        vec4 h2 = albFetchVec4(ALB_HEADER2_OFFSET);
+        spotCount = int(clamp(h2.y + 0.5, 0.0, 16.0));
+        areaCount = int(clamp(h2.z + 0.5, 0.0, 16.0));
+    }
+    if (ptCount <= 0 && capCount <= 0 && spotCount <= 0 && areaCount <= 0) {
+        return vec3(0.0);
+    }
 
     if (albHasFeatureFlag(vMeta1.w, 2)) {
         vec4 gBounds = albFetchVec4(ALB_GLOBAL_BOUNDS_OFFSET);
@@ -786,10 +1130,23 @@ vec3 albEvaluateForwardPbrUv(
     }
 
     bool useTileMask = albHasFeatureFlag(vMeta1.w, 0) && screenUv.x >= 0.0 && screenUv.y >= 0.0;
+    bool useExtTileMask = useTileMask && albHasFeatureFlag(vMeta1.w, 7);
     vec4 tileMask = vec4(0.0);
+    vec4 extTileMask = vec4(0.0);
     if (useTileMask) {
-        tileMask = albFetchTileMask(clamp(screenUv, vec2(0.0), vec2(0.9999)));
-        if (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5) {
+        vec2 clampedUv = clamp(screenUv, vec2(0.0), vec2(0.9999));
+        tileMask = albFetchTileMask(clampedUv);
+        bool ptCapEmpty = (tileMask.x < 0.5 && tileMask.y < 0.5 && tileMask.z < 0.5 && tileMask.w < 0.5);
+        bool extEmpty = true;
+        if (spotCount > 0 || areaCount > 0) {
+            if (useExtTileMask) {
+                extTileMask = albFetchExtTileMask(clampedUv);
+                extEmpty = (extTileMask.x < 0.5 && extTileMask.y < 0.5);
+            } else {
+                extEmpty = false;
+            }
+        }
+        if (ptCapEmpty && extEmpty) {
             return vec3(0.0);
         }
     }
@@ -817,7 +1174,7 @@ vec3 albEvaluateForwardPbrUv(
 
     vec3 totalRadiance = vec3(0.0);
 
-    bool evalPoints = !useTileMask || (tileMask.x >= 0.5 || tileMask.y >= 0.5);
+    bool evalPoints = (ptCount > 0) && (!useTileMask || (tileMask.x >= 0.5 || tileMask.y >= 0.5));
     if (evalPoints) {
         for (int i = 0; i < 48; i++) {
             if (i >= ptCount) break;
@@ -872,7 +1229,7 @@ vec3 albEvaluateForwardPbrUv(
         }
     }
 
-    bool evalCapsules = !useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5);
+    bool evalCapsules = (capCount > 0) && (!useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5));
     if (evalCapsules) {
         int capSecCap = 0;
         if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
@@ -903,19 +1260,24 @@ vec3 albEvaluateForwardPbrUv(
                 segU = clamp(-dot(segA, ab) / abLenSq, 0.0, 1.0);
             }
             vec3 toClosest = segA + ab * segU;
-            float distSq = dot(toClosest, toClosest);
+            float rawDistSq = dot(toClosest, toClosest);
+            if (rawDistSq >= maxR * maxR) continue;
+
+            float rawDist = sqrt(max(rawDistSq, 1.0e-6));
+            vec3 toDiff = albCapsuleDiffusePoint(segA, segB, N, toClosest, rawDist);
+            float distSq = dot(toDiff, toDiff);
             if (distSq >= maxR * maxR) continue;
 
             vec4 c2 = albFetchVec4(base + 2);
             float dist = sqrt(max(distSq, 1.0e-6));
-            vec3 Ldiff = toClosest / dist;
+            vec3 Ldiff = toDiff / dist;
             float nDotL = dot(N, Ldiff);
             if (nDotL <= 0.0) continue;
 
             float coreR = abs(c1.w);
             float darkMask = 1.0;
             if (c1.w < 0.0) {
-                darkMask = smoothstep(coreR * 0.72, coreR * 1.45, dist);
+                darkMask = smoothstep(coreR * 0.72, coreR * 1.45, rawDist);
             }
 
             float atten = albWindowAttenuation(dist, maxR, coreR + 0.40);
@@ -925,28 +1287,176 @@ vec3 albEvaluateForwardPbrUv(
             bool capCastShadow = (c2.w >= -48.0);
             float vis = 1.0;
             if (shadowSteps > 0 && capCastShadow) {
-                vec3 closestWorld = playerPos + toClosest;
+                vec3 diffWorld = playerPos + toDiff;
                 if (c2.w > 0.0) {
                     bool useSoftCap = softVoxelOn && (j < 2);
                     vis = albSoftVoxelShadowV13(
-                        playerPos, N, closestWorld, coreR + 0.25, 48,
+                        playerPos, N, diffWorld, coreR + 0.25, 48,
                         vMeta0, origModX, origModY, origModZ,
                         macroSkipOn, useSoftCap, staticDither
                     );
                     if (vis <= 0.01) continue;
                 } else if (secVoxelOn && capSecCap > 0 && j < capSecCap && dist < secMaxDist) {
-                    float rawVis = albVoxelShadowV13(playerPos, N, closestWorld, coreR + 0.25, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    float rawVis = albVoxelShadowV13(playerPos, N, diffWorld, coreR + 0.25, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
                     vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
                     if (vis <= 0.01) continue;
                 }
             }
 
             vec3 toSpec = albClosestPointOnSegmentToRay(segA, segB, R);
-            float specDist = max(length(toSpec), 0.15);
-            vec3 Lspec = toSpec / specDist;
+            float rawSpecDist = length(toSpec);
+            float specDist = max(rawSpecDist, 0.15);
+            vec3 Lspec = Ldiff;
+            if (rawSpecDist > 1.0e-4) {
+                Lspec = toSpec / rawSpecDist;
+            }
 
             vec3 brdf = albEvalBrdf(N, V, Ldiff, Lspec, linearAlbedo, roughness, f0, metallic, coreR, specDist, specScale);
             totalRadiance += c2.rgb * (brdf * atten * vis * darkMask * 22.0);
+        }
+    }
+
+    // 3. ABI v2.0 Directional Spot Lights (Forward PBR + Voxel Shadows)
+    bool evalSpots = (spotCount > 0) && (!useExtTileMask || (extTileMask.x >= 0.5));
+    if (evalSpots) {
+        int spotSecCap = 0;
+        if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
+            spotSecCap = (secCap + 1) / 2;
+        }
+        for (int k = 0; k < 16; k++) {
+            if (k >= spotCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.x, k)) continue;
+
+            int base = ALB_SPOT_OFFSET + k * 4;
+            vec4 s0 = albFetchVec4(base);
+            float maxR = s0.w;
+            vec3 toL = s0.xyz - playerPos;
+            float distSq = dot(toL, toL);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 L = toL / dist;
+            float nDotL = dot(N, L);
+            if (nDotL <= 0.0) continue;
+
+            vec4 s1 = albFetchVec4(base + 1);
+            vec4 s3 = albFetchVec4(base + 3);
+            float coneAtt = albSpotConeAttenuation(L, s1.xyz, s1.w, s3.x, s3.z);
+            if (coneAtt <= 1.0e-4) continue;
+
+            vec4 s2 = albFetchVec4(base + 2);
+            float softR = max(s3.y, 0.05);
+            float atten = albWindowAttenuation(dist, maxR, softR) * coneAtt;
+            float peakRgb = max(s2.r, max(s2.g, s2.b));
+            if (peakRgb * atten * max(nDotL, 0.08) < ALB_LUM_CUTOFF) continue;
+
+            bool spCastShadow = (s2.w >= -48.0);
+            float vis = 1.0;
+            if (shadowSteps > 0 && spCastShadow) {
+                if (s2.w > 0.0) {
+                    bool useSoftSp = softVoxelOn && (k < 2);
+                    vis = albSoftVoxelShadowV13(
+                        playerPos, N, s0.xyz, softR, 48,
+                        vMeta0, origModX, origModY, origModZ,
+                        macroSkipOn, useSoftSp, staticDither
+                    );
+                    if (vis <= 0.01) continue;
+                } else if (secVoxelOn && spotSecCap > 0 && k < spotSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, s0.xyz, softR, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (vis <= 0.01) continue;
+                }
+            }
+
+            vec3 brdf = albEvalBrdf(N, V, L, L, linearAlbedo, roughness, f0, metallic, softR, dist, specScale);
+            totalRadiance += s2.rgb * (brdf * atten * vis * 24.0);
+        }
+    }
+
+    // 4. ABI v2.0 Unified Planar Area / Ring / Disc / Rect Lights (Forward PBR + Analytical MRP)
+    bool evalAreas = (areaCount > 0) && (!useExtTileMask || (extTileMask.y >= 0.5));
+    if (evalAreas) {
+        int areaSecCap = 0;
+        if (secVoxelOn && secCap > 0 && shadowSteps > 0) {
+            areaSecCap = (secCap + 1) / 2;
+        }
+        for (int m = 0; m < 16; m++) {
+            if (m >= areaCount) break;
+            if (useExtTileMask && !albTestMaskBit24(extTileMask.y, m)) continue;
+
+            int base = ALB_AREA_OFFSET + m * 4;
+            vec4 a0 = albFetchVec4(base);
+            vec4 a1 = albFetchVec4(base + 1);
+            vec4 a3 = albFetchVec4(base + 3);
+            float maxR = a0.w;
+            float outerOrHalfW = abs(a1.w);
+
+            float sideDot = dot(playerPos - a0.xyz, a1.xyz);
+            float sideFade = 1.0;
+            if (a1.w < 0.0) {
+                if (sideDot <= -0.02) continue;
+                sideFade = smoothstep(-0.02, 0.08, sideDot);
+            }
+
+            vec3 closestOnShape = a0.xyz + albClampPointToAreaShape(playerPos - a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            vec3 toClosest = closestOnShape - playerPos;
+            float rawDistSq = dot(toClosest, toClosest);
+            if (rawDistSq >= maxR * maxR) continue;
+
+            float rawDist = sqrt(max(rawDistSq, 1.0e-6));
+            vec3 diffOnShape = albAreaDiffusePoint(
+                playerPos, N, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w, closestOnShape, rawDist
+            );
+            vec3 toDiff = diffOnShape - playerPos;
+            float distSq = dot(toDiff, toDiff);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 Ldiff = toDiff / dist;
+            float nDotL = dot(N, Ldiff);
+            if (nDotL <= 0.0) continue;
+
+            float emitCos = abs(dot(Ldiff, a1.xyz));
+            float emitFacing = mix(0.38, 1.0, emitCos);
+            if (a1.w < 0.0) {
+                emitFacing = mix(0.15, 1.0, clamp(dot(-Ldiff, a1.xyz), 0.0, 1.0));
+            }
+
+            vec4 a2 = albFetchVec4(base + 2);
+            float softR = albAreaEffSoftRadius(outerOrHalfW, a3.w);
+            float atten = albWindowAttenuation(dist, maxR, softR + 0.25) * sideFade * emitFacing;
+            float peakRgb = max(a2.r, max(a2.g, a2.b));
+            if (peakRgb * atten * max(nDotL, 0.08) < ALB_LUM_CUTOFF) continue;
+
+            bool arCastShadow = (a2.w >= -48.0);
+            float vis = 1.0;
+            if (shadowSteps > 0 && arCastShadow) {
+                if (a2.w > 0.0) {
+                    bool useSoftAr = softVoxelOn && (m < 2);
+                    vis = albSoftVoxelShadowV13(
+                        playerPos, N, diffOnShape, softR, 48,
+                        vMeta0, origModX, origModY, origModZ,
+                        macroSkipOn, useSoftAr, staticDither
+                    );
+                    if (vis <= 0.01) continue;
+                } else if (secVoxelOn && areaSecCap > 0 && m < areaSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, diffOnShape, softR, 38, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    vis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (vis <= 0.01) continue;
+                }
+            }
+
+            vec3 specPt = albAreaSpecPoint(playerPos, R, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            vec3 toSpec = specPt - playerPos;
+            float rawSpecDist = length(toSpec);
+            float specDist = max(rawSpecDist, 0.15);
+            vec3 Lspec = Ldiff;
+            if (rawSpecDist > 1.0e-4) {
+                Lspec = toSpec / rawSpecDist;
+            }
+
+            vec3 brdf = albEvalBrdf(N, V, Ldiff, Lspec, linearAlbedo, roughness, f0, metallic, softR, specDist, specScale);
+            totalRadiance += a2.rgb * (brdf * atten * vis * 22.0);
         }
     }
 
@@ -967,8 +1477,9 @@ vec3 albEvaluateForwardPbr(
 }
 
 // ============================================================================
-// ENTRYPOINT C: Water & Glass Mirror Specular Reflections (Complementary gbuffers_water & Bliss all_translucent)
-// Intentionally bypasses 8x6 Screen-Tile culling so off-screen sky beams & orbs still reflect on water!
+// ENTRYPOINT C: Water & Glass Mirror Specular Reflections (ABI v2.0)
+// Bypasses 8x6 Screen-Tile culling so off-screen sky beams & rings reflect on water & vertical glass,
+// while accelerating ocean/glass passes via Slot 249 Global Reflection Bounds + 6x6 World-XZ Coarse Grid!
 // ============================================================================
 vec3 albEvaluateMirrorReflection(
     vec3 playerPos, vec3 worldNormal, float roughness, float fresnelStrength
@@ -983,15 +1494,55 @@ vec3 albEvaluateMirrorReflection(
         return vec3(0.0);
     }
 
-    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
-    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
-    if (ptCount <= 0 && capCount <= 0) {
-        return vec3(0.0);
-    }
-
     vec4 vMeta0 = albFetchVec4(ALB_VOXEL_META_OFFSET);
     vec4 vMeta1 = albFetchVec4(ALB_VOXEL_META1_OFFSET);
     vec4 vpMeta = albFetchVec4(ALB_VIEWPORT_META_OFFSET);
+
+    int ptCount = int(clamp(h0.y + 0.5, 0.0, 48.0));
+    int capCount = int(clamp(h0.z + 0.5, 0.0, 32.0));
+    int spotCount = 0;
+    int areaCount = 0;
+    vec4 h2 = albFetchVec4(ALB_HEADER2_OFFSET);
+    bool isAbiV20 = (h2.x >= 1.5);
+    if (albHasFeatureFlag(vMeta1.w, 5)) {
+        spotCount = int(clamp(h2.y + 0.5, 0.0, 16.0));
+        areaCount = int(clamp(h2.z + 0.5, 0.0, 16.0));
+    }
+    if (ptCount <= 0 && capCount <= 0 && spotCount <= 0 && areaCount <= 0) {
+        return vec3(0.0);
+    }
+
+    // Stage 1 Early-Out: Expanded Global Reflection Bounding Sphere (Slot 249, 1-fetch ocean early-out)
+    if (isAbiV20 && albHasFeatureFlag(vMeta1.w, 2)) {
+        vec4 rBounds = albFetchVec4(ALB_REFL_BOUNDS_OFFSET);
+        if (rBounds.w > 0.0) {
+            vec3 toRB = playerPos - rBounds.xyz;
+            if (dot(toRB, toRB) >= rBounds.w) {
+                return vec3(0.0);
+            }
+        }
+    }
+
+    // Stage 2 Early-Out: 6x6 World-XZ Coarse Grid (Slots 432..503 — exact 1-bit-per-light for all 112 lights)
+    bool useXzMask = false;
+    vec4 xzMask0 = vec4(0.0);
+    vec4 xzMask1 = vec4(0.0);
+    if (isAbiV20 && albHasFeatureFlag(vMeta1.w, 6)) {
+        vec4 xzMeta = albFetchVec4(ALB_XZ_GRID_META_OFFSET);
+        xzMask0 = albFetchXzGridMask0(playerPos.xz, xzMeta);
+        if (xzMask0.x >= -0.5) {
+            useXzMask = true;
+            if (spotCount > 0 || areaCount > 0) {
+                xzMask1 = albFetchXzGridMask1(playerPos.xz, xzMeta);
+            }
+            bool ptCapEmpty = (xzMask0.x < 0.5 && xzMask0.y < 0.5 && xzMask0.z < 0.5 && xzMask0.w < 0.5);
+            bool extEmpty = (xzMask1.x < 0.5 && xzMask1.y < 0.5);
+            if (ptCapEmpty && extEmpty) {
+                return vec3(0.0);
+            }
+        }
+    }
+
     int origModX = int(vMeta1.x + 0.5);
     int origModY = int(vMeta1.y + 0.5);
     int origModZ = int(vMeta1.z + 0.5);
@@ -1017,86 +1568,229 @@ vec3 albEvaluateMirrorReflection(
     vec3 reflAccum = vec3(0.0);
 
     // 1. Point Light Mirror Reflections
-    for (int i = 0; i < 48; i++) {
-        if (i >= ptCount) break;
-        int base = ALB_POINT_OFFSET + i * 2;
-        vec4 p0 = albFetchVec4(base);
-        float maxR = p0.w * 2.2;
-        vec3 toL = p0.xyz - playerPos;
-        float distSq = dot(toL, toL);
-        if (distSq >= maxR * maxR) continue;
-
-        vec4 p1 = albFetchVec4(base + 1);
-        float dist = sqrt(max(distSq, 1.0e-6));
-        vec3 L = toL / dist;
-        if (dot(N, L) <= 0.0) continue;
-
-        bool ptCastShadow = (p1.w >= -48.0);
-        float rawSoftR = abs(p1.w);
-        if (!ptCastShadow) rawSoftR -= 64.0;
-        float softR = max(rawSoftR, 0.35);
-
-        float rDotL = dot(R, L);
-        if (rDotL <= 1.0e-4) continue;
-        float angR = clamp(softR / max(dist, 0.5), 0.04, 0.55);
-        float coneAlpha = clamp(alpha + angR * 0.75, 0.025, 0.80);
-        float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 3.5));
-        if (specLobe <= 1.0e-4) continue;
-
-        if (shadowSteps > 0 && ptCastShadow) {
-            if (p1.w > 0.0) {
-                if (albVoxelShadowV13(playerPos, N, p0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn) <= 0.01) continue;
-            } else if (secVoxelOn && secCap > 0 && i < secCap && dist < secMaxDist) {
-                if (albVoxelShadowV13(playerPos, N, p0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn) <= 0.01) continue;
+    bool evalPts = (ptCount > 0) && (!useXzMask || (xzMask0.x >= 0.5 || xzMask0.y >= 0.5));
+    if (evalPts) {
+        for (int i = 0; i < 48; i++) {
+            if (i >= ptCount) break;
+            if (useXzMask) {
+                if (i < 24) {
+                    if (!albTestMaskBit24(xzMask0.x, i)) continue;
+                } else {
+                    if (xzMask0.y < 0.5) break;
+                    if (!albTestMaskBit24(xzMask0.y, i - 24)) continue;
+                }
             }
+
+            int base = ALB_POINT_OFFSET + i * 2;
+            vec4 p0 = albFetchVec4(base);
+            float maxR = p0.w * 2.2;
+            vec3 toL = p0.xyz - playerPos;
+            float distSq = dot(toL, toL);
+            if (distSq >= maxR * maxR) continue;
+
+            vec4 p1 = albFetchVec4(base + 1);
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 L = toL / dist;
+            if (dot(N, L) <= 0.0) continue;
+
+            bool ptCastShadow = (p1.w >= -48.0);
+            float rawSoftR = abs(p1.w);
+            if (!ptCastShadow) rawSoftR -= 64.0;
+            float softR = max(rawSoftR, 0.35);
+
+            float rDotL = dot(R, L);
+            if (rDotL <= 1.0e-4) continue;
+            float angR = clamp(softR / max(dist, 0.5), 0.04, 0.55);
+            float coneAlpha = clamp(alpha + angR * 0.75, 0.025, 0.80);
+            float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 3.5));
+            if (specLobe <= 1.0e-4) continue;
+
+            float reflVis = 1.0;
+            if (shadowSteps > 0 && ptCastShadow) {
+                if (p1.w > 0.0) {
+                    reflVis = albVoxelShadowV13(playerPos, N, p0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    if (reflVis <= 0.01) continue;
+                } else if (secVoxelOn && secCap > 0 && i < secCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, p0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    reflVis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (reflVis <= 0.01) continue;
+                }
+            }
+            float atten = albWindowAttenuation(dist, maxR, softR + 0.5);
+            reflAccum += p1.rgb * (specLobe * atten * reflVis * 62.0);
         }
-        float atten = albWindowAttenuation(dist, maxR, softR + 0.5);
-        reflAccum += p1.rgb * (specLobe * atten * 62.0);
     }
 
     // 2. Capsule / Beam Mirror Streaks across Water Waves & Glass Panes
-    for (int j = 0; j < 32; j++) {
-        if (j >= capCount) break;
-        int base = ALB_CAPSULE_OFFSET + j * 3;
-        vec4 c0 = albFetchVec4(base);
-        vec4 c1 = albFetchVec4(base + 1);
-        float maxR = c0.w * 2.4;
-
-        vec3 segA = c0.xyz - playerPos;
-        vec3 segB = c1.xyz - playerPos;
-        vec3 toSpec = albClosestPointOnSegmentToRay(segA, segB, R);
-        float distSq = dot(toSpec, toSpec);
-        if (distSq >= maxR * maxR) continue;
-
-        vec4 c2 = albFetchVec4(base + 2);
-        float dist = sqrt(max(distSq, 1.0e-6));
-        vec3 Lspec = toSpec / dist;
-        if (dot(N, Lspec) <= 0.0) continue;
-
-        float coreR = max(abs(c1.w), 0.30);
-        float darkMask = 1.0;
-        if (c1.w < 0.0) {
-            darkMask = smoothstep(coreR * 0.72, coreR * 1.45, dist);
-            if (darkMask <= 1.0e-4) continue;
-        }
-
-        float rDotL = dot(R, Lspec);
-        if (rDotL <= 1.0e-4) continue;
-        float angR = clamp((coreR + 0.35) / max(dist, 0.5), 0.04, 0.55);
-        float coneAlpha = clamp(alpha + angR * 0.65, 0.025, 0.75);
-        float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 4.5));
-        if (specLobe <= 1.0e-4) continue;
-
-        bool capCastShadow = (c2.w >= -48.0);
-        if (shadowSteps > 0 && capCastShadow) {
-            if (c2.w > 0.0) {
-                if (albVoxelShadowV13(playerPos, N, playerPos + toSpec, coreR + 0.25, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn) <= 0.01) continue;
-            } else if (secVoxelOn && capSecCap > 0 && j < capSecCap && dist < secMaxDist) {
-                if (albVoxelShadowV13(playerPos, N, playerPos + toSpec, coreR + 0.25, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn) <= 0.01) continue;
+    bool evalCaps = (capCount > 0) && (!useXzMask || (xzMask0.z >= 0.5 || xzMask0.w >= 0.5));
+    if (evalCaps) {
+        for (int j = 0; j < 32; j++) {
+            if (j >= capCount) break;
+            if (useXzMask) {
+                if (j < 16) {
+                    if (!albTestMaskBit24(xzMask0.z, j)) continue;
+                } else {
+                    if (xzMask0.w < 0.5) break;
+                    if (!albTestMaskBit24(xzMask0.w, j - 16)) continue;
+                }
             }
+
+            int base = ALB_CAPSULE_OFFSET + j * 3;
+            vec4 c0 = albFetchVec4(base);
+            vec4 c1 = albFetchVec4(base + 1);
+            float maxR = c0.w * 2.4;
+
+            vec3 segA = c0.xyz - playerPos;
+            vec3 segB = c1.xyz - playerPos;
+            vec3 toSpec = albClosestPointOnSegmentToRay(segA, segB, R);
+            float distSq = dot(toSpec, toSpec);
+            if (distSq >= maxR * maxR) continue;
+
+            vec4 c2 = albFetchVec4(base + 2);
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 Lspec = toSpec / dist;
+            if (dot(N, Lspec) <= 0.0) continue;
+
+            float coreR = max(abs(c1.w), 0.30);
+            float darkMask = 1.0;
+            if (c1.w < 0.0) {
+                darkMask = smoothstep(coreR * 0.72, coreR * 1.45, dist);
+                if (darkMask <= 1.0e-4) continue;
+            }
+
+            float rDotL = dot(R, Lspec);
+            if (rDotL <= 1.0e-4) continue;
+            float angR = clamp((coreR + 0.35) / max(dist, 0.5), 0.04, 0.55);
+            float coneAlpha = clamp(alpha + angR * 0.65, 0.025, 0.75);
+            float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 4.5));
+            if (specLobe <= 1.0e-4) continue;
+
+            bool capCastShadow = (c2.w >= -48.0);
+            float reflVis = 1.0;
+            if (shadowSteps > 0 && capCastShadow) {
+                if (c2.w > 0.0) {
+                    reflVis = albVoxelShadowV13(playerPos, N, playerPos + toSpec, coreR + 0.25, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    if (reflVis <= 0.01) continue;
+                } else if (secVoxelOn && capSecCap > 0 && j < capSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, playerPos + toSpec, coreR + 0.25, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    reflVis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (reflVis <= 0.01) continue;
+                }
+            }
+            float atten = albWindowAttenuation(dist, maxR, coreR + 0.5);
+            reflAccum += c2.rgb * (specLobe * atten * darkMask * reflVis * 72.0);
         }
-        float atten = albWindowAttenuation(dist, maxR, coreR + 0.5);
-        reflAccum += c2.rgb * (specLobe * atten * darkMask * 72.0);
+    }
+
+    // 3. ABI v2.0 Directional Spot Light Mirror Reflections
+    bool evalSpots = (spotCount > 0) && (!useXzMask || (xzMask1.x >= 0.5));
+    if (evalSpots) {
+        for (int k = 0; k < 16; k++) {
+            if (k >= spotCount) break;
+            if (useXzMask && !albTestMaskBit24(xzMask1.x, k)) continue;
+
+            int base = ALB_SPOT_OFFSET + k * 4;
+            vec4 s0 = albFetchVec4(base);
+            float maxR = s0.w * 2.2;
+            vec3 toL = s0.xyz - playerPos;
+            float distSq = dot(toL, toL);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 L = toL / dist;
+            if (dot(N, L) <= 0.0) continue;
+
+            vec4 s1 = albFetchVec4(base + 1);
+            vec4 s3 = albFetchVec4(base + 3);
+            float coneAtt = albSpotConeAttenuation(L, s1.xyz, s1.w, s3.x, s3.z);
+            if (coneAtt <= 1.0e-4) continue;
+
+            float rDotL = dot(R, L);
+            if (rDotL <= 1.0e-4) continue;
+            float softR = max(s3.y, 0.35);
+            float angR = clamp(softR / max(dist, 0.5), 0.04, 0.55);
+            float coneAlpha = clamp(alpha + angR * 0.70, 0.025, 0.78);
+            float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 4.0));
+            if (specLobe <= 1.0e-4) continue;
+
+            vec4 s2 = albFetchVec4(base + 2);
+            bool spCastShadow = (s2.w >= -48.0);
+            float reflVis = 1.0;
+            if (shadowSteps > 0 && spCastShadow) {
+                if (s2.w > 0.0) {
+                    reflVis = albVoxelShadowV13(playerPos, N, s0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    if (reflVis <= 0.01) continue;
+                } else if (secVoxelOn && capSecCap > 0 && k < capSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, s0.xyz, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    reflVis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (reflVis <= 0.01) continue;
+                }
+            }
+            float atten = albWindowAttenuation(dist, maxR, softR + 0.5) * coneAtt;
+            reflAccum += s2.rgb * (specLobe * atten * reflVis * 68.0);
+        }
+    }
+
+    // 4. ABI v2.0 Planar Area / Ring / Disc / Rect Mirror Reflections (Magic Circles & Portals on Water/Glass)
+    bool evalAreas = (areaCount > 0) && (!useXzMask || (xzMask1.y >= 0.5));
+    if (evalAreas) {
+        for (int m = 0; m < 16; m++) {
+            if (m >= areaCount) break;
+            if (useXzMask && !albTestMaskBit24(xzMask1.y, m)) continue;
+
+            int base = ALB_AREA_OFFSET + m * 4;
+            vec4 a0 = albFetchVec4(base);
+            vec4 a1 = albFetchVec4(base + 1);
+            vec4 a3 = albFetchVec4(base + 3);
+            float maxR = a0.w * 2.2;
+            float outerOrHalfW = abs(a1.w);
+
+            float sideDot = dot(playerPos - a0.xyz, a1.xyz);
+            float sideFade = 1.0;
+            if (a1.w < 0.0) {
+                if (sideDot <= -0.02) continue;
+                sideFade = smoothstep(-0.02, 0.08, sideDot);
+            }
+
+            vec3 specPt = albAreaSpecPoint(playerPos, R, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+            vec3 toSpec = specPt - playerPos;
+            float distSq = dot(toSpec, toSpec);
+            if (distSq >= maxR * maxR) continue;
+
+            float dist = sqrt(max(distSq, 1.0e-6));
+            vec3 Lspec = toSpec / dist;
+            if (dot(N, Lspec) <= 0.0) continue;
+
+            float emitCos = abs(dot(Lspec, a1.xyz));
+            float emitFacing = mix(0.38, 1.0, emitCos);
+            if (a1.w < 0.0) {
+                emitFacing = mix(0.15, 1.0, clamp(dot(-Lspec, a1.xyz), 0.0, 1.0));
+            }
+
+            float rDotL = dot(R, Lspec);
+            if (rDotL <= 1.0e-4) continue;
+            float softR = max(albAreaEffSoftRadius(outerOrHalfW, a3.w), 0.25);
+            float angR = clamp(softR / max(dist, 0.5), 0.03, 0.50);
+            float coneAlpha = clamp(alpha + angR * 0.60, 0.025, 0.72);
+            float specLobe = pow(rDotL, max(2.0 / max(coneAlpha * coneAlpha, 0.003), 4.5));
+            if (specLobe <= 1.0e-4) continue;
+
+            vec4 a2 = albFetchVec4(base + 2);
+            bool arCastShadow = (a2.w >= -48.0);
+            float reflVis = 1.0;
+            if (shadowSteps > 0 && arCastShadow) {
+                if (a2.w > 0.0) {
+                    reflVis = albVoxelShadowV13(playerPos, N, specPt, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    if (reflVis <= 0.01) continue;
+                } else if (secVoxelOn && capSecCap > 0 && m < capSecCap && dist < secMaxDist) {
+                    float rawVis = albVoxelShadowV13(playerPos, N, specPt, softR, 36, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+                    reflVis = mix(rawVis, 1.0, smoothstep(secMaxDist * 0.80, secMaxDist, dist));
+                    if (reflVis <= 0.01) continue;
+                }
+            }
+            float atten = albWindowAttenuation(dist, maxR, softR + 0.45) * sideFade * emitFacing;
+            reflAccum += a2.rgb * (specLobe * atten * reflVis * 68.0);
+        }
     }
 
     return reflAccum * (h0.w * specScale * clamp(fresnelStrength, 0.15, 1.25));

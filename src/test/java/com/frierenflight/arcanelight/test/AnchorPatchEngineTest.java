@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.test;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
@@ -8,6 +8,7 @@ import com.frierenflight.arcanelight.compat.ActivePackDetector;
 import com.frierenflight.arcanelight.compat.BridgeSelfCheck;
 import com.frierenflight.arcanelight.compat.IrisOculusBridge;
 import com.frierenflight.arcanelight.compat.ShaderPipelineBridge;
+import com.frierenflight.arcanelight.config.ArcaneLightConfig;
 import com.frierenflight.arcanelight.patcher.AnchorPatchEngine;
 import com.frierenflight.arcanelight.patcher.AutoPatchCoordinator;
 import com.frierenflight.arcanelight.patcher.PatchManifest;
@@ -127,9 +128,11 @@ public final class AnchorPatchEngineTest {
 
             PatchManifest manifest = PatchManifest.readFromDirectory(outDir);
             assertNotNull(manifest, "Manifest written");
-            assertEquals("1.3", manifest.abiVersion, "Manifest ABI version stamped 1.3");
+            assertEquals("2.0", manifest.abiVersion, "Manifest ABI version stamped 2.0");
+            assertEquals("1.1.0", manifest.bridgeVersion, "Manifest bridgeVersion stamped 1.1.0");
             assertTrue(manifest.isAbiV12OrNewer(), "Manifest recognized as ABI v1.2+");
             assertTrue(manifest.isAbiV13OrNewer(), "Manifest recognized as ABI v1.3+");
+            assertTrue(manifest.isAbiV20OrNewer(), "Manifest recognized as ABI v2.0+");
             assertEquals("bliss", manifest.packFamily, "Manifest family");
             assertEquals(LightBufferLayout.UploadStage.AFTER_SKY, manifest.resolvedUploadStage(), "Bliss stage AFTER_SKY for water/glass + deferred");
             assertTrue(manifest.supportsContactShadows, "Bliss supports 3D voxel + contact shadows");
@@ -873,7 +876,7 @@ public final class AnchorPatchEngineTest {
                 @Override public boolean reloadShaderPack() { reloadCount[0]++; return true; }
                 @Override public void invalidatePackCache() {}
                 @Override public void onPackReadyForSelfCheck(String pack, PatchManifest m, boolean fresh) {
-                    readyFired[0] = m != null && m.isAbiV13OrNewer();
+                    readyFired[0] = m != null && m.isAbiV20OrNewer();
                 }
             }, Runnable::run, 0, 1);
 
@@ -886,8 +889,8 @@ public final class AnchorPatchEngineTest {
             assertEquals(1, reloadCount[0], "Upgraded in-place and reloaded once");
             PatchManifest upgraded = PatchManifest.readFromDirectory(patchedDir);
             assertNotNull(upgraded, "Upgraded manifest exists");
-            assertEquals("1.3", upgraded.abiVersion, "Manifest auto-upgraded to ABI 1.3");
-            assertTrue(readyFired[0], "Post-upgrade self-check verified ABI 1.3");
+            assertEquals("2.0", upgraded.abiVersion, "Manifest auto-upgraded to ABI 2.0");
+            assertTrue(readyFired[0], "Post-upgrade self-check verified ABI 2.0");
         } finally {
             deleteTree(tmp);
         }
@@ -903,6 +906,11 @@ public final class AnchorPatchEngineTest {
                     void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
                         color.rgb *= finalDiffuse;
                         color.rgb += lightHighlight;
+                    }
+                    """);
+            files.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
                     }
                     """);
             files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
@@ -948,6 +956,11 @@ public final class AnchorPatchEngineTest {
             Map<String, String> files = new LinkedHashMap<>();
             files.put("shaders/shaders.properties", "a=1\n");
             files.put("shaders/lib/lighting/mainLighting.glsl", "void DoLighting(inout vec4 color) { color.rgb *= finalDiffuse; }\n");
+            files.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
+                    }
+                    """);
             files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
             createZipPack(tmp.resolve("Comp_Manual.zip"), files);
 
@@ -1143,7 +1156,7 @@ public final class AnchorPatchEngineTest {
             assertEquals(1, switchCount[0], "Reloaded Iris once after recovering deleted patched folder");
             PatchManifest recovered = PatchManifest.readFromDirectory(tmp.resolve(stalePatched));
             assertNotNull(recovered, "Deleted patched folder was automatically recreated from photon_v1.4.zip");
-            assertEquals("1.3", recovered.abiVersion, "Recreated with ABI 1.3");
+            assertEquals("2.0", recovered.abiVersion, "Recreated with ABI 2.0");
             assertEquals("photon", recovered.packFamily, "Recreated with photon recipe");
         } finally {
             deleteTree(tmp);
@@ -1274,6 +1287,11 @@ public final class AnchorPatchEngineTest {
                     void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
                         color.rgb *= finalDiffuse;
                         color.rgb += lightHighlight;
+                    }
+                    """);
+            files.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
                     }
                     """);
             files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
@@ -1879,5 +1897,414 @@ public final class AnchorPatchEngineTest {
         }
         assertEquals(epochBefore, fEpoch.getInt(bridge),
                 "onClientTick() must not periodically bump fallbackEpoch when getPipelineManager is null");
+    }
+
+    @UnitTest
+    public void testAutoPatchCoordinatorUpgradesAbiV13PackToV20AndSelfCheckTracksXzGrid() throws Exception {
+        Path tmp = Files.createTempDirectory("alb_v20_upgrade_test");
+        try {
+            Map<String, String> files = new LinkedHashMap<>();
+            files.put("shaders/shaders.properties", "a=1\n");
+            files.put("shaders/lib/lighting/mainLighting.glsl", """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+            files.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
+                    }
+                    """);
+            files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
+            Path srcZip = createZipPack(tmp.resolve("CompV13.zip"), files);
+            String patchedName = "CompV13" + ShaderPackDetector.PATCHED_SUFFIX;
+            Path patchedDir = tmp.resolve(patchedName);
+
+            // Create a valid patched pack and downgrade its manifest to ABI 1.3
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("complementary");
+            assertTrue(AnchorPatchEngine.patch(srcZip, patchedDir, recipe,
+                    AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false).success(), "Initial patch ok");
+            PatchManifest v13 = PatchManifest.readFromDirectory(patchedDir);
+            v13.abiVersion = "1.3";
+            v13.bridgeVersion = "1.0.0";
+            v13.writeToDirectory(patchedDir);
+            assertFalse(v13.isAbiV20OrNewer(), "Downgraded manifest is ABI 1.3 (< 2.0)");
+
+            // Verify BridgeSelfCheck reports xzGridActive=false for ABI 1.3
+            BridgeSelfCheck.Report rep13 = BridgeSelfCheck.evaluate(
+                    patchedName, v13, true, true, true, false,
+                    1.0f, 10, 1.0f, 1.0f, 4, true, true, true,
+                    new LightBufferLayout.PackResult(2, 1, 2, 1, 1, 1)
+            );
+            assertFalse(rep13.xzGridActive(), "ABI 1.3 must NOT report xzGridActive");
+
+            // Auto-upgrade from ABI 1.3 -> ABI 2.0
+            final int[] reloads = {0};
+            AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) { return true; }
+                @Override public boolean reloadShaderPack() { reloads[0]++; return true; }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 0, 1);
+
+            for (int t = 0; t < 6; t++) {
+                PatchManifest cur = PatchManifest.readFromDirectory(patchedDir);
+                coord.tick(true, false, true, true, patchedName, 900 + reloads[0], true, cur,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(1, reloads[0], "ABI 1.3 pack upgraded to ABI 2.0 in-place once");
+            PatchManifest v20 = PatchManifest.readFromDirectory(patchedDir);
+            assertEquals("2.0", v20.abiVersion, "Upgraded to ABI 2.0");
+            assertEquals("1.1.0", v20.bridgeVersion, "Stamped bridgeVersion 1.1.0");
+            assertTrue(v20.isAbiV20OrNewer(), "Recognized as ABI v2.0+");
+
+            // BridgeSelfCheck reports xzGridActive=true on ABI 2.0 + FP32, false on FP16 fallback
+            LightBufferLayout.PackResult pr = new LightBufferLayout.PackResult(3, 2, 4, 2, 2, 1);
+            BridgeSelfCheck.Report rep20 = BridgeSelfCheck.evaluate(
+                    patchedName, v20, true, true, true, false,
+                    1.0f, 10, 1.0f, 1.0f, 4, true, true, true, pr
+            );
+            assertTrue(rep20.xzGridActive(), "ABI 2.0 + FP32 reports xzGridActive=true");
+            assertEquals(2, rep20.activeSpots(), "Self-check tracks activeSpots");
+            assertEquals(1, rep20.activeAreas(), "Self-check tracks activeAreas");
+
+            BridgeSelfCheck.Report repFp16 = BridgeSelfCheck.evaluate(
+                    patchedName, v20, true, true, true, true,
+                    1.0f, 10, 1.0f, 1.0f, 4, true, true, true, pr
+            );
+            assertFalse(repFp16.xzGridActive(), "FP16 fallback disables xzGridActive");
+
+            // PoC pack generator stamps ABI 2.0 and checks Header 2 (Slot 247)
+            Path pocDir = PocShaderPackGenerator.generate(tmp, AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE);
+            PatchManifest pocM = PatchManifest.readFromDirectory(pocDir);
+            assertEquals("2.0", pocM.abiVersion, "PoC pack stamped ABI 2.0");
+            assertEquals("1.1.0", pocM.bridgeVersion, "PoC pack stamped 1.1.0");
+            String pocComp = Files.readString(pocDir.resolve("shaders/composite.fsh"));
+            assertTrue(pocComp.contains("albFetchVec4(247)"), "PoC pack reads ABI v2.0 Header 2");
+
+            // Audit L-2: AutoPatchCoordinator must immediately skip legacy PoC pack during Section 4 auto-upgrade (no SETTLING/PATCHING_ASYNC)
+            pocM.abiVersion = "1.3";
+            pocM.writeToDirectory(pocDir);
+            final int[] pocReloads = {0};
+            AutoPatchCoordinator pocCoord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) { pocReloads[0]++; return true; }
+                @Override public boolean reloadShaderPack() { pocReloads[0]++; return true; }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 5, 1);
+            for (int t = 0; t < 10; t++) {
+                pocCoord.tick(true, false, true, true, PocShaderPackGenerator.POC_PACK_NAME, 950, true, pocM,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+                assertEquals(AutoPatchCoordinator.State.IDLE, pocCoord.getState(),
+                        "Legacy PoC pack must stay IDLE and never trigger auto-upgrade settling/patching");
+            }
+            assertEquals(0, pocReloads[0], "Legacy PoC pack never triggers auto-upgrade reloads");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testAutoPatchUpgradeRollbackInvalidatesSourceShaAndGuardsFailedRollback() throws Exception {
+        Path tmp = Files.createTempDirectory("alb_upgrade_rollback_sha_test");
+        try {
+            Map<String, String> files = new LinkedHashMap<>();
+            files.put("shaders/shaders.properties", "a=1\n");
+            files.put("shaders/lib/lighting/mainLighting.glsl", """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+            files.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
+                    }
+                    """);
+            files.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
+            Path srcZip = createZipPack(tmp.resolve("CompUpgradeFail.zip"), files);
+            String patchedName = "CompUpgradeFail" + ShaderPackDetector.PATCHED_SUFFIX;
+            Path patchedDir = tmp.resolve(patchedName);
+
+            // Create a valid v1.3 patched directory to trigger UPGRADE -> v2.0
+            PatchRecipe recipe = PatchRecipe.loadBuiltin("complementary");
+            assertTrue(AnchorPatchEngine.patch(srcZip, patchedDir, recipe,
+                    AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, false).success(), "Initial patch ok");
+            PatchManifest v13 = PatchManifest.readFromDirectory(patchedDir);
+            v13.abiVersion = "1.3";
+            v13.writeToDirectory(patchedDir);
+
+            // Subtest A: Upgrade fires onAutoPatchStarted immediately on launch (before async worker executes),
+            // fails compile health check, rolls back to source, and clears sourceSha256 in broken target manifest
+            final java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
+            final String[] activePack = {patchedName};
+            final int[] startedCount = {0};
+            final int[] rollbackCount = {0};
+
+            AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) {
+                    activePack[0] = packName;
+                    return true;
+                }
+                @Override public boolean reloadShaderPack() { return true; }
+                @Override public void invalidatePackCache() {}
+                @Override public void onAutoPatchStarted(String src, String fam, boolean isUpg) {
+                    if (isUpg && "CompUpgradeFail.zip".equals(src) && "complementary".equals(fam)) {
+                        startedCount[0]++;
+                    }
+                }
+                @Override public void onAutoRollback(String restored, String failed) {
+                    if ("CompUpgradeFail.zip".equals(restored) && patchedName.equals(failed)) {
+                        rollbackCount[0]++;
+                    }
+                }
+            }, queue::add, 0, 1);
+
+            // First tick launches UPGRADE async job -> onAutoPatchStarted must fire immediately BEFORE worker runs!
+            coord.tick(true, false, true, true, activePack[0], 10, true, v13,
+                    AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            assertEquals(AutoPatchCoordinator.State.PATCHING_ASYNC, coord.getState(), "Entered PATCHING_ASYNC for upgrade");
+            assertEquals(1, startedCount[0], "onAutoPatchStarted fired immediately on UPGRADE launch before worker ran");
+
+            // Drain async upgrade worker, then tick through reload + unhealthy compile health check
+            while (!queue.isEmpty()) queue.poll().run();
+            for (int t = 0; t < 4; t++) {
+                PatchManifest m = Files.isDirectory(tmp.resolve(activePack[0]))
+                        ? PatchManifest.readFromDirectory(tmp.resolve(activePack[0])) : null;
+                boolean healthy = !activePack[0].equals(patchedName);
+                coord.tick(true, false, true, true, activePack[0], 11 + t, healthy, m,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+
+            assertEquals(1, startedCount[0], "onAutoPatchStarted fired strictly once (no duplicate on completion)");
+            assertEquals(1, rollbackCount[0], "onAutoRollback fired once after rollback succeeded");
+            assertEquals("CompUpgradeFail.zip", activePack[0], "Rolled back to unmodified source pack");
+
+            PatchManifest brokenAfterRollback = PatchManifest.readFromDirectory(patchedDir);
+            assertNotNull(brokenAfterRollback, "Target directory manifest remains readable");
+            assertEquals("", brokenAfterRollback.sourceSha256,
+                    "Failed upgrade rollback must invalidate target sourceSha256 to prevent stale FAST_CACHE_HIT on restart");
+
+            // Simulate client restart (fresh coordinator) on CompUpgradeFail.zip: must NOT take FAST_CACHE_HIT
+            // (must re-patch and fire onAutoPatchStarted, NOT silent fast-cache switch)
+            final String[] restartPack = {"CompUpgradeFail.zip"};
+            final int[] restartStarted = {0};
+            AutoPatchCoordinator restarted = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) {
+                    restartPack[0] = packName;
+                    return true;
+                }
+                @Override public boolean reloadShaderPack() { return true; }
+                @Override public void invalidatePackCache() {}
+                @Override public void onAutoPatchStarted(String src, String fam, boolean isUpg) {
+                    restartStarted[0]++;
+                }
+            }, Runnable::run, 0, 1);
+
+            for (int t = 0; t < 4; t++) {
+                PatchManifest m = Files.isDirectory(tmp.resolve(restartPack[0]))
+                        ? PatchManifest.readFromDirectory(tmp.resolve(restartPack[0])) : null;
+                restarted.tick(true, false, true, true, restartPack[0], 50 + t, true, m,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(1, restartStarted[0],
+                    "Restart after invalidated manifest must miss FAST_CACHE_HIT and perform a fresh patch");
+
+            // Subtest B: If selectAndReloadShaderPack(rollbackTo) returns false, onAutoRollback must NOT fire
+            PatchManifest v13Again = PatchManifest.readFromDirectory(patchedDir);
+            v13Again.abiVersion = "1.3";
+            v13Again.writeToDirectory(patchedDir);
+
+            final int[] falseRollbackCount = {0};
+            final int[] failedNoticeCount = {0};
+            AutoPatchCoordinator coordFailRollback = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) { return false; }
+                @Override public boolean reloadShaderPack() { return true; }
+                @Override public void invalidatePackCache() {}
+                @Override public void onAutoRollback(String restored, String failed) { falseRollbackCount[0]++; }
+                @Override public void onAutoPatchFailed(String src, String reason) { failedNoticeCount[0]++; }
+            }, Runnable::run, 0, 1);
+
+            for (int t = 0; t < 5; t++) {
+                PatchManifest m = PatchManifest.readFromDirectory(patchedDir);
+                coordFailRollback.tick(true, false, true, true, patchedName, 80 + t, false, m,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(0, falseRollbackCount[0], "onAutoRollback must NOT fire when rollback switch returns false");
+            assertEquals(1, failedNoticeCount[0], "onAutoPatchFailed fires when automatic rollback itself fails");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testAutoPatchCoordinatorResetManualOptOutClearsTargetAndUnsupportedSets() throws Exception {
+        Path tmp = Files.createTempDirectory("alb_reset_optout_sets_test");
+        try {
+            // 1. Start with an unsupported pack so it gets added to unsupportedSessionPacks
+            Path packZip = createZipPack(tmp.resolve("DynamicPack.zip"), Map.of("shaders/unknown.fsh", "void main(){}\n"));
+            String targetName = "DynamicPack" + ShaderPackDetector.PATCHED_SUFFIX;
+
+            final String[] activePack = {"DynamicPack.zip"};
+            final int[] switchCalls = {0};
+            AutoPatchCoordinator coord = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) {
+                    activePack[0] = packName;
+                    switchCalls[0]++;
+                    return true;
+                }
+                @Override public boolean reloadShaderPack() { return true; }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 0, 1);
+
+            for (int t = 0; t < 4; t++) {
+                coord.tick(true, false, true, true, activePack[0], 1, true, null,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(0, switchCalls[0], "Unsupported pack recorded in unsupportedSessionPacks");
+
+            // Replace DynamicPack.zip with a valid Complementary pack
+            Map<String, String> validFiles = new LinkedHashMap<>();
+            validFiles.put("shaders/shaders.properties", "a=1\n");
+            validFiles.put("shaders/lib/lighting/mainLighting.glsl", """
+                    void DoLighting(inout vec4 color, vec3 playerPos, vec3 normalM, float smoothnessG) {
+                        color.rgb *= finalDiffuse;
+                        color.rgb += lightHighlight;
+                    }
+                    """);
+            validFiles.put("shaders/program/gbuffers_water.glsl", """
+                    void main() {
+                        color.rgb = mix(color.rgb, reflection.rgb, fresnelM);
+                    }
+                    """);
+            validFiles.put("shaders/program/composite1.glsl", "void main() { gl_FragData[0] = vec4(color, 1.0); }\n");
+            createZipPack(packZip, validFiles);
+
+            // Without resetManualOptOut, unsupportedSessionPacks still blocks patching
+            for (int t = 0; t < 4; t++) {
+                coord.tick(true, false, true, true, activePack[0], 2, true, null,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(0, switchCalls[0], "Still blocked by unsupportedSessionPacks before resetManualOptOut");
+
+            // Also seed failedSessionPacks with BOTH source and derived target via reflection-free compile failure after reset
+            coord.resetManualOptOut("DynamicPack.zip");
+            // Simulate compile failure so BOTH DynamicPack.zip and "DynamicPack + ArcaneLightBridge" enter failedSessionPacks
+            for (int t = 0; t < 6; t++) {
+                boolean isPatched = activePack[0].equals(targetName);
+                PatchManifest m = isPatched ? PatchManifest.readFromDirectory(tmp.resolve(targetName)) : null;
+                coord.tick(true, false, true, true, activePack[0], 10 + t, !isPatched, m,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals("DynamicPack.zip", activePack[0], "Rolled back after simulated failure");
+            assertEquals(2, switchCalls[0], "Switched to patched then rolled back");
+
+            // Downgrade target manifest to v1.3 so we can verify targetName is ALSO cleared from failedSessionPacks!
+            PatchManifest targetM = PatchManifest.readFromDirectory(tmp.resolve(targetName));
+            assertNotNull(targetM, "Target manifest created");
+            targetM.abiVersion = "1.3";
+            targetM.writeToDirectory(tmp.resolve(targetName));
+
+            // Before resetManualOptOut, targetName in failedSessionPacks blocks upgrade
+            final int[] reloadCalls = {0};
+            AutoPatchCoordinator coord2 = new AutoPatchCoordinator(tmp, new AutoPatchCoordinator.Callbacks() {
+                @Override public boolean selectAndReloadShaderPack(String packName) {
+                    activePack[0] = packName;
+                    return true;
+                }
+                @Override public boolean reloadShaderPack() {
+                    reloadCalls[0]++;
+                    return true;
+                }
+                @Override public void invalidatePackCache() {}
+            }, Runnable::run, 0, 1);
+
+            // Force targetName into failedSessionPacks via unhealthy upgrade attempt
+            for (int t = 0; t < 5; t++) {
+                PatchManifest cur = PatchManifest.readFromDirectory(tmp.resolve(targetName));
+                coord2.tick(true, false, true, true, targetName, 20 + t, false, cur,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(1, reloadCalls[0], "First upgrade attempted once before rollback");
+            targetM.abiVersion = "1.3";
+            targetM.writeToDirectory(tmp.resolve(targetName));
+
+            // Still blocked because targetName is in failedSessionPacks
+            for (int t = 0; t < 4; t++) {
+                coord2.tick(true, false, true, true, targetName, 30 + t, true, targetM,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(1, reloadCalls[0], "Target blocked by failedSessionPacks before resetManualOptOut");
+
+            // Call resetManualOptOut on the SOURCE pack name -> must ALSO clear derived targetName!
+            coord2.resetManualOptOut("DynamicPack.zip");
+            for (int t = 0; t < 5; t++) {
+                PatchManifest cur = PatchManifest.readFromDirectory(tmp.resolve(targetName));
+                coord2.tick(true, false, true, true, targetName, 40 + t, true, cur,
+                        AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, null);
+            }
+            assertEquals(2, reloadCalls[0],
+                    "resetManualOptOut(sourcePack) must clear derived '<Base> + ArcaneLightBridge' from failedSessionPacks");
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    @UnitTest
+    public void testArcaneLightConfigSafeSettersWithoutLoadedSpec() {
+        // Verify all 20 ArcaneLightConfig safe setters + getters + toPackConfig() + saveSafely()
+        // never throw NullPointerException when SPEC is not bound to a loaded TOML file.
+        ArcaneLightConfig.setEnabled(false);
+        ArcaneLightConfig.setEnabled(true);
+        ArcaneLightConfig.setMaxActivePoints(32);
+        ArcaneLightConfig.setMaxActivePoints(-5);
+        ArcaneLightConfig.setMaxActiveCapsules(12);
+        ArcaneLightConfig.setMaxActiveSpots(10);
+        ArcaneLightConfig.setMaxActiveAreas(10);
+        ArcaneLightConfig.setMaxShadowLights(8);
+        ArcaneLightConfig.setShadowSteps(12);
+        ArcaneLightConfig.setMaxVolumetricLights(6);
+        ArcaneLightConfig.setVolumetricScale(1.25d);
+        ArcaneLightConfig.setVolumetricScale(Double.NaN);
+        ArcaneLightConfig.setSpecularScale(0.75d);
+        ArcaneLightConfig.setGlobalStrength(1.5d);
+        ArcaneLightConfig.setSoftVoxelShadowsEnabled(false);
+        ArcaneLightConfig.setMacroVoxelSkipEnabled(false);
+        ArcaneLightConfig.setXzReflectionCullingEnabled(false);
+        ArcaneLightConfig.setTextureSyntax(AnchorPatchEngine.TextureSyntax.TEXTURE_STAGE);
+        ArcaneLightConfig.setTextureSyntax(null);
+        ArcaneLightConfig.setAutoHandoffTerrain(false);
+        ArcaneLightConfig.setAutoHandoffVolumetric(false);
+        ArcaneLightConfig.setAutoPatchAndSwitchEnabled(false);
+        ArcaneLightConfig.setAutoStatusBannerEnabled(false);
+        ArcaneLightConfig.setAutoTestProbeOnFirstPatchEnabled(false);
+        ArcaneLightConfig.saveSafely();
+
+        // Fallback defaults remain intact when no TOML config is loaded
+        assertTrue(ArcaneLightConfig.isEnabled(), "Fallback default enabled == true");
+        assertEquals(16, ArcaneLightConfig.getMaxActivePoints(), "Fallback default maxActivePoints == 16");
+        assertEquals(8, ArcaneLightConfig.getMaxActiveCapsules(), "Fallback default maxActiveCapsules == 8");
+        assertEquals(8, ArcaneLightConfig.getMaxActiveSpots(), "Fallback default maxActiveSpots == 8");
+        assertEquals(8, ArcaneLightConfig.getMaxActiveAreas(), "Fallback default maxActiveAreas == 8");
+        assertEquals(6, ArcaneLightConfig.getMaxShadowLights(), "Fallback default maxShadowLights == 6");
+        assertEquals(10, ArcaneLightConfig.getShadowSteps(), "Fallback default shadowSteps == 10");
+        assertEquals(4, ArcaneLightConfig.getMaxVolumetricLights(), "Fallback default maxVolumetricLights == 4");
+        assertEquals(1.0, ArcaneLightConfig.getVolumetricScale(), 1e-5, "Fallback default volumetricScale == 1.0");
+        assertEquals(1.0, ArcaneLightConfig.getSpecularScale(), 1e-5, "Fallback default specularScale == 1.0");
+        assertEquals(1.0, ArcaneLightConfig.getGlobalStrength(), 1e-5, "Fallback default globalStrength == 1.0");
+        assertTrue(ArcaneLightConfig.isSoftVoxelShadowsEnabled(), "Fallback default softVoxelShadows == true");
+        assertTrue(ArcaneLightConfig.isMacroVoxelSkipEnabled(), "Fallback default macroVoxelSkip == true");
+        assertTrue(ArcaneLightConfig.isXzReflectionCullingEnabled(), "Fallback default xzReflectionCulling == true");
+        assertEquals(AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE, ArcaneLightConfig.getTextureSyntax(),
+                "Fallback default textureSyntax == CUSTOM_TEXTURE");
+        assertTrue(ArcaneLightConfig.isAutoHandoffTerrain(), "Fallback default autoHandoffTerrain == true");
+        assertTrue(ArcaneLightConfig.isAutoHandoffVolumetric(), "Fallback default autoHandoffVolumetric == true");
+        assertTrue(ArcaneLightConfig.isAutoPatchAndSwitchEnabled(), "Fallback default autoPatchAndSwitch == true");
+        assertTrue(ArcaneLightConfig.isAutoStatusBannerEnabled(), "Fallback default autoStatusBanner == true");
+        assertTrue(ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled(), "Fallback default autoTestProbe == true");
+        LightBufferLayout.PackConfig cfg = ArcaneLightConfig.toPackConfig();
+        assertNotNull(cfg, "toPackConfig succeeds without loaded TOML");
+        assertEquals(16, cfg.maxActivePoints(), "PackConfig default maxActivePoints == 16");
+        assertEquals(8, cfg.maxActiveSpots(), "PackConfig default maxActiveSpots == 8");
+        assertEquals(8, cfg.maxActiveAreas(), "PackConfig default maxActiveAreas == 8");
     }
 }

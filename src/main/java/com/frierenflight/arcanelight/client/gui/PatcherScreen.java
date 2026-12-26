@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.client.gui;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
@@ -45,6 +45,7 @@ public final class PatcherScreen extends Screen {
     private int activeTab = 0; // 0 = Shader Patcher, 1 = Lighting & Budget
     private int currentPage = 0;
     private int settingsPage = 0;
+    private int cachedSettingsRowCount = 10;
     private List<ShaderPackDetector.DetectedPack> detectedPacks = Collections.emptyList();
     private Component feedbackLine = Component.empty();
     private int feedbackColor = 0x55FF88;
@@ -53,6 +54,7 @@ public final class PatcherScreen extends Screen {
     private int scanGeneration = 0;
     private boolean configDirty = false;
     private boolean lastObservedBusy = false;
+    private boolean lastObservedProbeActive = false;
 
     @FunctionalInterface
     private interface SettingWidgetFactory {
@@ -90,8 +92,10 @@ public final class PatcherScreen extends Screen {
     public void tick() {
         super.tick();
         boolean busyNow = isPatchBusy();
-        if (busyNow != lastObservedBusy) {
+        boolean probeNow = ArcaneLightClientRuntime.isLiveTestProbeActive();
+        if (busyNow != lastObservedBusy || probeNow != lastObservedProbeActive) {
             lastObservedBusy = busyNow;
+            lastObservedProbeActive = probeNow;
             rebuildWidgetsForTab();
         }
     }
@@ -135,20 +139,63 @@ public final class PatcherScreen extends Screen {
                 });
     }
 
+    private boolean isCompactHeight() {
+        return this.height < 216;
+    }
+
     private int computeFooterY() {
-        return Math.max(168, this.height - 26);
+        int margin = isCompactHeight() ? 22 : 26;
+        return Math.max(48, this.height - margin);
     }
 
     private int computeFeedbackY(int footerY) {
-        return footerY - 14;
+        return footerY - (isCompactHeight() ? 12 : 14);
+    }
+
+    private int computeTabY() {
+        return isCompactHeight() ? 16 : 24;
+    }
+
+    private int computeTabHeight() {
+        return isCompactHeight() ? 18 : 20;
+    }
+
+    private int computePatcherTopBtnY() {
+        return isCompactHeight() ? 78 : 92;
+    }
+
+    private int computePatcherListTopY() {
+        return isCompactHeight() ? 100 : 120;
+    }
+
+    private int computePatcherRowStep() {
+        return isCompactHeight() ? 22 : 24;
+    }
+
+    private int computePatchBtnWidth(int totalW) {
+        return Math.min(86, Math.max(64, totalW / 4));
+    }
+
+    private int computeInlineNavBtnWidth() {
+        return 56;
+    }
+
+    private int computeSettingsColWidth() {
+        return Math.min(180, Math.max(136, (this.width - 36) / 2));
+    }
+
+    private int computeSettingsTopY() {
+        return isCompactHeight() ? 38 : 48;
     }
 
     private void rebuildWidgetsForTab() {
         this.clearWidgets();
         this.lastObservedBusy = isPatchBusy();
+        this.lastObservedProbeActive = ArcaneLightClientRuntime.isLiveTestProbeActive();
 
         int centerX = this.width / 2;
-        int tabY = 24;
+        int tabY = computeTabY();
+        int tabH = computeTabHeight();
         int tabW = Math.min(148, Math.max(110, (this.width - 40) / 2));
 
         this.addRenderableWidget(Button.builder(
@@ -158,7 +205,7 @@ public final class PatcherScreen extends Screen {
                             activeTab = 0;
                             rebuildWidgetsForTab();
                         })
-                .bounds(centerX - tabW - 4, tabY, tabW, 20)
+                .bounds(centerX - tabW - 4, tabY, tabW, tabH)
                 .build());
 
         this.addRenderableWidget(Button.builder(
@@ -167,7 +214,7 @@ public final class PatcherScreen extends Screen {
                             activeTab = 1;
                             rebuildWidgetsForTab();
                         })
-                .bounds(centerX + 4, tabY, tabW, 20)
+                .bounds(centerX + 4, tabY, tabW, tabH)
                 .build());
 
         int footerY = computeFooterY();
@@ -177,10 +224,21 @@ public final class PatcherScreen extends Screen {
             buildSettingsTab(centerX, footerY);
         }
 
+        boolean inlineNav = (activeTab == 0)
+                ? isPatcherNavInline(footerY)
+                : isSettingsNavInline(footerY);
+        int doneW;
+        if (inlineNav) {
+            int spanW = (activeTab == 0) ? computeRowWidth() : (computeSettingsColWidth() * 2 + 10);
+            doneW = Math.min(130, Math.max(60, spanW - computeInlineNavBtnWidth() * 2 - 12));
+        } else {
+            doneW = Math.min(150, Math.max(80, this.width - 28));
+        }
+
         this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.done"),
                         b -> onClose())
-                .bounds(centerX - 75, footerY, 150, 20)
+                .bounds(centerX - doneW / 2, footerY, doneW, 20)
                 .build());
     }
 
@@ -194,13 +252,35 @@ public final class PatcherScreen extends Screen {
     }
 
     private int computeRowsPerPage(int footerY) {
+        int listTopY = computePatcherListTopY();
+        int step = computePatcherRowStep();
         int feedbackY = computeFeedbackY(footerY);
-        int listAvailH = Math.max(24, (feedbackY - 4) - 120);
-        int unpagedMax = Math.max(1, listAvailH / 24);
+        int listBottomLimit = feedbackY - 3;
+        int listAvailH = Math.max(20, listBottomLimit - listTopY);
+        int unpagedMax = Math.max(1, (listAvailH + (step - 20)) / step);
         if (detectedPacks.size() <= unpagedMax) {
             return unpagedMax;
         }
-        return Math.max(1, (listAvailH - 24) / 24);
+        // Keep a dedicated 20px pagination bar (+2px gap) above feedbackY when vertical space allows
+        if (listAvailH >= 20 + 2 + 20) {
+            int availForRows = listAvailH - 22;
+            return Math.max(1, (availForRows + (step - 20)) / step);
+        }
+        // Ultra-compact heights move < Prev / Next > inline onto footerY flanking Done
+        return unpagedMax;
+    }
+
+    private boolean isPatcherNavInline(int footerY) {
+        int rowsPerPage = computeRowsPerPage(footerY);
+        int totalPages = computeTotalPages(rowsPerPage);
+        if (totalPages <= 1) {
+            return false;
+        }
+        int listTopY = computePatcherListTopY();
+        int step = computePatcherRowStep();
+        int feedbackY = computeFeedbackY(footerY);
+        int navY = listTopY + (rowsPerPage - 1) * step + 20 + 2;
+        return (navY + 20) > (feedbackY - 3);
     }
 
     private int computeTotalPages(int rowsPerPage) {
@@ -210,7 +290,8 @@ public final class PatcherScreen extends Screen {
 
     private void buildPatcherTab(int centerX, int footerY) {
         boolean busy = isPatchBusy();
-        int topBtnY = 92;
+        int topBtnY = computePatcherTopBtnY();
+        int topBtnH = computeTabHeight();
         int totalW = computeRowWidth();
         int rowLeft = computeRowLeft(centerX);
         int gap = 5;
@@ -220,7 +301,7 @@ public final class PatcherScreen extends Screen {
         Button scanBtn = Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.scan"),
                         b -> rescanPacksAsync())
-                .bounds(rowLeft, topBtnY, btnW, 20)
+                .bounds(rowLeft, topBtnY, btnW, topBtnH)
                 .build();
         scanBtn.active = !busy && !scanningPacks;
         this.addRenderableWidget(scanBtn);
@@ -241,7 +322,7 @@ public final class PatcherScreen extends Screen {
                                 feedbackLine = Component.translatable("gui.arcanelight_bridge.probe.need_world");
                             }
                         })
-                .bounds(rowLeft + (btnW + gap), topBtnY, btnW, 20)
+                .bounds(rowLeft + (btnW + gap), topBtnY, btnW, topBtnH)
                 .build();
         probeBtn.active = !busy;
         this.addRenderableWidget(probeBtn);
@@ -249,7 +330,7 @@ public final class PatcherScreen extends Screen {
         Button pocBtn = Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.poc"),
                         b -> handleGeneratePocAsync())
-                .bounds(rowLeft + (btnW + gap) * 2, topBtnY, btnW, 20)
+                .bounds(rowLeft + (btnW + gap) * 2, topBtnY, btnW, topBtnH)
                 .build();
         pocBtn.active = !busy;
         this.addRenderableWidget(pocBtn);
@@ -260,13 +341,14 @@ public final class PatcherScreen extends Screen {
                             ArcaneLightClientRuntime.invalidatePackCache();
                             IrisOculusBridge.reloadShaderPack();
                         })
-                .bounds(rowLeft + (btnW + gap) * 3, topBtnY, lastW, 20)
+                .bounds(rowLeft + (btnW + gap) * 3, topBtnY, lastW, topBtnH)
                 .build();
         reloadBtn.active = !busy;
         this.addRenderableWidget(reloadBtn);
 
-        int rowY = 120;
-        int patchBtnW = 86;
+        int rowY = computePatcherListTopY();
+        int rowStep = computePatcherRowStep();
+        int patchBtnW = computePatchBtnWidth(totalW);
         int btnX = rowLeft + totalW - patchBtnW;
         int rowsPerPage = computeRowsPerPage(footerY);
         int totalPages = computeTotalPages(rowsPerPage);
@@ -283,15 +365,16 @@ public final class PatcherScreen extends Screen {
             Button patchBtn = Button.builder(
                             Component.translatable(labelKey),
                             b -> handlePatchPackAsync(pack))
-                    .bounds(btnX, rowY + row * 24, patchBtnW, 20)
+                    .bounds(btnX, rowY + row * rowStep, patchBtnW, 20)
                     .build();
             patchBtn.active = !busy;
             this.addRenderableWidget(patchBtn);
         }
 
         if (totalPages > 1) {
-            int navY = rowY + rowsPerPage * 24 + 2;
-            int navBtnW = 72;
+            boolean inline = isPatcherNavInline(footerY);
+            int navY = inline ? footerY : (rowY + (rowsPerPage - 1) * rowStep + 20 + 2);
+            int navBtnW = inline ? computeInlineNavBtnWidth() : 72;
             Button prevBtn = Button.builder(
                             Component.translatable("gui.arcanelight_bridge.button.prev"),
                             b -> {
@@ -326,7 +409,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()),
                                         b -> {
-                                            ArcaneLightConfig.ENABLED.set(!ArcaneLightConfig.isEnabled());
+                                            ArcaneLightConfig.setEnabled(!ArcaneLightConfig.isEnabled());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.enabled", ArcaneLightConfig.isEnabled()));
                                         })
@@ -334,7 +417,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new PercentSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.global_strength",
                                 0.0, 2.0, ArcaneLightConfig.getGlobalStrength(),
-                                v -> { ArcaneLightConfig.GLOBAL_STRENGTH.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setGlobalStrength(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         )
                 ),
@@ -342,13 +425,13 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new IntBudgetSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.max_points",
                                 0, LightBufferLayout.MAX_POINT_LIGHTS_ABI, ArcaneLightConfig.getMaxActivePoints(),
-                                v -> { ArcaneLightConfig.MAX_ACTIVE_POINTS.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setMaxActivePoints(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         ),
                         (x, y, w, h) -> new PercentSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.volumetric_scale",
                                 0.0, 2.0, ArcaneLightConfig.getVolumetricScale(),
-                                v -> { ArcaneLightConfig.VOLUMETRIC_SCALE.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setVolumetricScale(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         )
                 ),
@@ -356,13 +439,27 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new IntBudgetSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.max_capsules",
                                 0, LightBufferLayout.MAX_CAPSULE_LIGHTS_ABI, ArcaneLightConfig.getMaxActiveCapsules(),
-                                v -> { ArcaneLightConfig.MAX_ACTIVE_CAPSULES.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setMaxActiveCapsules(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         ),
                         (x, y, w, h) -> new PercentSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.specular_scale",
                                 0.0, 2.0, ArcaneLightConfig.getSpecularScale(),
-                                v -> { ArcaneLightConfig.SPECULAR_SCALE.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setSpecularScale(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        )
+                ),
+                new SettingRow(
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_spots",
+                                0, LightBufferLayout.MAX_SPOT_LIGHTS_ABI, ArcaneLightConfig.getMaxActiveSpots(),
+                                v -> { ArcaneLightConfig.setMaxActiveSpots(v); markConfigDirty(); },
+                                this::flushConfigIfDirty
+                        ),
+                        (x, y, w, h) -> new IntBudgetSlider(
+                                x, y, w, h, "gui.arcanelight_bridge.opt.max_areas",
+                                0, LightBufferLayout.MAX_AREA_LIGHTS_ABI, ArcaneLightConfig.getMaxActiveAreas(),
+                                v -> { ArcaneLightConfig.setMaxActiveAreas(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         )
                 ),
@@ -370,7 +467,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new IntBudgetSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.max_shadows",
                                 0, 16, ArcaneLightConfig.getMaxShadowLights(),
-                                v -> { ArcaneLightConfig.MAX_SHADOW_LIGHTS.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setMaxShadowLights(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         ),
                         (x, y, w, h) -> Button.builder(
@@ -380,7 +477,7 @@ public final class PatcherScreen extends Screen {
                                                     ArcaneLightConfig.getTextureSyntax() == AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE
                                                             ? AnchorPatchEngine.TextureSyntax.TEXTURE_STAGE
                                                             : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
-                                            ArcaneLightConfig.TEXTURE_SYNTAX.set(next.name());
+                                            ArcaneLightConfig.setTextureSyntax(next);
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(Component.translatable("gui.arcanelight_bridge.opt.texture_syntax", next.name()));
                                         })
@@ -390,13 +487,13 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new IntBudgetSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.shadow_steps",
                                 0, 16, ArcaneLightConfig.getShadowSteps(),
-                                v -> { ArcaneLightConfig.SHADOW_STEPS.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setShadowSteps(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         ),
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()),
                                         b -> {
-                                            ArcaneLightConfig.AUTO_HANDOFF_TERRAIN.set(!ArcaneLightConfig.isAutoHandoffTerrain());
+                                            ArcaneLightConfig.setAutoHandoffTerrain(!ArcaneLightConfig.isAutoHandoffTerrain());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.terrain_handoff", ArcaneLightConfig.isAutoHandoffTerrain()));
                                         })
@@ -406,13 +503,13 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> new IntBudgetSlider(
                                 x, y, w, h, "gui.arcanelight_bridge.opt.max_volumetric",
                                 0, 16, ArcaneLightConfig.getMaxVolumetricLights(),
-                                v -> { ArcaneLightConfig.MAX_VOLUMETRIC_LIGHTS.set(v); markConfigDirty(); },
+                                v -> { ArcaneLightConfig.setMaxVolumetricLights(v); markConfigDirty(); },
                                 this::flushConfigIfDirty
                         ),
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()),
                                         b -> {
-                                            ArcaneLightConfig.AUTO_HANDOFF_VOLUMETRIC.set(!ArcaneLightConfig.isAutoHandoffVolumetric());
+                                            ArcaneLightConfig.setAutoHandoffVolumetric(!ArcaneLightConfig.isAutoHandoffVolumetric());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.volumetric_handoff", ArcaneLightConfig.isAutoHandoffVolumetric()));
                                         })
@@ -422,7 +519,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()),
                                         b -> {
-                                            ArcaneLightConfig.SOFT_VOXEL_SHADOWS.set(!ArcaneLightConfig.isSoftVoxelShadowsEnabled());
+                                            ArcaneLightConfig.setSoftVoxelShadowsEnabled(!ArcaneLightConfig.isSoftVoxelShadowsEnabled());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.soft_voxel_shadows", ArcaneLightConfig.isSoftVoxelShadowsEnabled()));
                                         })
@@ -430,7 +527,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()),
                                         b -> {
-                                            ArcaneLightConfig.MACRO_VOXEL_SKIP.set(!ArcaneLightConfig.isMacroVoxelSkipEnabled());
+                                            ArcaneLightConfig.setMacroVoxelSkipEnabled(!ArcaneLightConfig.isMacroVoxelSkipEnabled());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.macro_voxel_skip", ArcaneLightConfig.isMacroVoxelSkipEnabled()));
                                         })
@@ -440,7 +537,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()),
                                         b -> {
-                                            ArcaneLightConfig.AUTO_PATCH_AND_SWITCH.set(!ArcaneLightConfig.isAutoPatchAndSwitchEnabled());
+                                            ArcaneLightConfig.setAutoPatchAndSwitchEnabled(!ArcaneLightConfig.isAutoPatchAndSwitchEnabled());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_patch", ArcaneLightConfig.isAutoPatchAndSwitchEnabled()));
                                         })
@@ -448,7 +545,7 @@ public final class PatcherScreen extends Screen {
                         (x, y, w, h) -> Button.builder(
                                         toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()),
                                         b -> {
-                                            ArcaneLightConfig.AUTO_STATUS_BANNER.set(!ArcaneLightConfig.isAutoStatusBannerEnabled());
+                                            ArcaneLightConfig.setAutoStatusBannerEnabled(!ArcaneLightConfig.isAutoStatusBannerEnabled());
                                             ArcaneLightConfig.saveSafely();
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_banner", ArcaneLightConfig.isAutoStatusBannerEnabled()));
                                         })
@@ -463,7 +560,14 @@ public final class PatcherScreen extends Screen {
                                             b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.auto_test_probe", ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled()));
                                         })
                                 .bounds(x, y, w, h).build(),
-                        null
+                        (x, y, w, h) -> Button.builder(
+                                        toggleLabel("gui.arcanelight_bridge.opt.xz_reflection_culling", ArcaneLightConfig.isXzReflectionCullingEnabled()),
+                                        b -> {
+                                            ArcaneLightConfig.setXzReflectionCullingEnabled(!ArcaneLightConfig.isXzReflectionCullingEnabled());
+                                            ArcaneLightConfig.saveSafely();
+                                            b.setMessage(toggleLabel("gui.arcanelight_bridge.opt.xz_reflection_culling", ArcaneLightConfig.isXzReflectionCullingEnabled()));
+                                        })
+                                .bounds(x, y, w, h).build()
                 )
         );
     }
@@ -477,15 +581,35 @@ public final class PatcherScreen extends Screen {
     }
 
     private int computeSettingsRowsPerPage(int totalRows, int footerY) {
-        int y0 = 48;
+        int y0 = computeSettingsTopY();
         int step = computeSettingsStep();
+        int btnH = computeSettingsBtnHeight();
         int feedbackY = computeFeedbackY(footerY);
-        int availH = Math.max(step, (feedbackY - 4) - y0);
-        int unpagedMax = Math.max(1, availH / step);
+        int availH = Math.max(btnH, (feedbackY - 3) - y0);
+        int unpagedMax = Math.max(1, (availH + (step - btnH)) / step);
         if (totalRows <= unpagedMax) {
             return totalRows;
         }
-        return Math.max(1, (availH - 22) / step);
+        if (availH >= btnH + 2 + 20) {
+            int availForRows = availH - 22;
+            return Math.max(1, (availForRows + (step - btnH)) / step);
+        }
+        return unpagedMax;
+    }
+
+    private boolean isSettingsNavInline(int footerY) {
+        int totalRows = cachedSettingsRowCount;
+        int rowsPerPage = computeSettingsRowsPerPage(totalRows, footerY);
+        int totalPages = computeSettingsTotalPages(totalRows, rowsPerPage);
+        if (totalPages <= 1) {
+            return false;
+        }
+        int y0 = computeSettingsTopY();
+        int step = computeSettingsStep();
+        int btnH = computeSettingsBtnHeight();
+        int feedbackY = computeFeedbackY(footerY);
+        int navY = y0 + (rowsPerPage - 1) * step + btnH + 2;
+        return (navY + 20) > (feedbackY - 3);
     }
 
     private int computeSettingsTotalPages(int totalRows, int rowsPerPage) {
@@ -495,10 +619,11 @@ public final class PatcherScreen extends Screen {
 
     private void buildSettingsTab(int centerX, int footerY) {
         List<SettingRow> rows = buildSettingsRows();
-        int colW = Math.min(180, Math.max(136, (this.width - 36) / 2));
+        cachedSettingsRowCount = rows.size();
+        int colW = computeSettingsColWidth();
         int leftX = centerX - colW - 5;
         int rightX = centerX + 5;
-        int y0 = 48;
+        int y0 = computeSettingsTopY();
         int step = computeSettingsStep();
         int btnH = computeSettingsBtnHeight();
 
@@ -521,8 +646,9 @@ public final class PatcherScreen extends Screen {
         }
 
         if (totalPages > 1) {
-            int navY = y0 + rowsPerPage * step + 2;
-            int navBtnW = 72;
+            boolean inline = isSettingsNavInline(footerY);
+            int navY = inline ? footerY : (y0 + (rowsPerPage - 1) * step + btnH + 2);
+            int navBtnW = inline ? computeInlineNavBtnWidth() : 72;
             Button prevBtn = Button.builder(
                             Component.translatable("gui.arcanelight_bridge.button.prev"),
                             b -> {
@@ -694,7 +820,8 @@ public final class PatcherScreen extends Screen {
         graphics.fill(0, 0, this.width, this.height, bgColor);
         super.render(graphics, mouseX, mouseY, partialTick);
 
-        graphics.drawCenteredString(this.font, this.title, this.width / 2, 10, 0x7CE8FF);
+        int titleY = isCompactHeight() ? 5 : 10;
+        graphics.drawCenteredString(this.font, this.title, this.width / 2, titleY, 0x7CE8FF);
 
         int footerY = computeFooterY();
         if (activeTab == 0) {
@@ -711,22 +838,39 @@ public final class PatcherScreen extends Screen {
     }
 
     private void renderSettingsPageIndicator(GuiGraphics graphics, int footerY) {
-        int totalRows = 9;
+        int totalRows = cachedSettingsRowCount;
         int rowsPerPage = computeSettingsRowsPerPage(totalRows, footerY);
         int totalPages = computeSettingsTotalPages(totalRows, rowsPerPage);
         if (totalPages > 1) {
             int page = Mth.clamp(settingsPage, 0, totalPages - 1);
-            int navY = 48 + rowsPerPage * computeSettingsStep() + 8;
-            graphics.drawCenteredString(
-                    this.font,
-                    Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
-                    this.width / 2, navY, 0x99BBDD
-            );
+            boolean inline = isSettingsNavInline(footerY);
+            if (inline) {
+                if (feedbackLine.getString().isEmpty()) {
+                    graphics.drawCenteredString(
+                            this.font,
+                            Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
+                            this.width / 2, computeFeedbackY(footerY), 0x99BBDD
+                    );
+                }
+            } else {
+                int navY = computeSettingsTopY() + (rowsPerPage - 1) * computeSettingsStep() + computeSettingsBtnHeight() + 8;
+                graphics.drawCenteredString(
+                        this.font,
+                        Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
+                        this.width / 2, navY, 0x99BBDD
+                );
+            }
         }
     }
 
     private void renderStatusBanner(GuiGraphics graphics) {
         int centerX = this.width / 2;
+        boolean compact = isCompactHeight();
+        int line1Y = compact ? 37 : 49;
+        int line2Y = compact ? 47 : 61;
+        int line3Y = compact ? 57 : 72;
+        int line4Y = compact ? 67 : 82;
+
         String activeName;
         if (IrisOculusBridge.isShaderPackInUse()) {
             activeName = IrisOculusBridge.getActiveShaderPackName();
@@ -739,53 +883,67 @@ public final class PatcherScreen extends Screen {
             activeName = Component.translatable("gui.arcanelight_bridge.status.vanilla").getString();
         }
 
+        int maxBannerW = Math.max(120, this.width - 24);
         graphics.drawCenteredString(
                 this.font,
-                ellipsize(Component.translatable("gui.arcanelight_bridge.status.active_pack", activeName).getString(), this.width - 24),
-                centerX, 49, 0xDDEEFF
+                ellipsize(Component.translatable("gui.arcanelight_bridge.status.active_pack", activeName).getString(), maxBannerW),
+                centerX, line1Y, 0xDDEEFF
         );
 
         ActivePackDetector det = ArcaneLightClientRuntime.getPackDetector();
         PatchManifest m = det != null ? det.getActiveManifest() : null;
         if (ArcaneLightClientRuntime.isBridgeRunning() && m != null) {
             LightBufferLayout.PackResult res = ArcaneLightClientRuntime.getLastPackResult();
+            String bridgeOnStr = Component.translatable(
+                    "gui.arcanelight_bridge.status.bridge_on",
+                    m.packFamily, m.uploadStage,
+                    res.packedPointCount(), res.packedCapsuleCount(),
+                    res.packedSpotCount(), res.packedAreaCount()
+            ).getString();
             graphics.drawCenteredString(
                     this.font,
-                    Component.translatable(
-                            "gui.arcanelight_bridge.status.bridge_on",
-                            m.packFamily, m.uploadStage, res.packedPointCount(), res.packedCapsuleCount()
-                    ),
-                    centerX, 61, 0x55FF88
+                    ellipsize(bridgeOnStr, maxBannerW),
+                    centerX, line2Y, 0x55FF88
             );
         } else {
             graphics.drawCenteredString(
                     this.font,
-                    Component.translatable("gui.arcanelight_bridge.status.bridge_off"),
-                    centerX, 61, 0xFFCC66
+                    ellipsize(Component.translatable("gui.arcanelight_bridge.status.bridge_off").getString(), maxBannerW),
+                    centerX, line2Y, 0xFFCC66
             );
         }
 
-        String tStr = ArcaneLightClientRuntime.isNativeTerrainLightingActive() ? "ON" : "OFF";
-        String vStr = ArcaneLightClientRuntime.isNativeVolumetricScatterActive() ? "ON" : "OFF";
+        String tStr = Component.translatable(
+                ArcaneLightClientRuntime.isNativeTerrainLightingActive()
+                        ? "gui.arcanelight_bridge.on"
+                        : "gui.arcanelight_bridge.off"
+        ).getString();
+        String vStr = Component.translatable(
+                ArcaneLightClientRuntime.isNativeVolumetricScatterActive()
+                        ? "gui.arcanelight_bridge.on"
+                        : "gui.arcanelight_bridge.off"
+        ).getString();
+        String handoffStr = Component.translatable("gui.arcanelight_bridge.status.handoff",
+                tStr, vStr, ArcaneLightClientRuntime.getBackendName()).getString();
         graphics.drawCenteredString(
                 this.font,
-                Component.translatable("gui.arcanelight_bridge.status.handoff",
-                        tStr, vStr, ArcaneLightClientRuntime.getBackendName()),
-                centerX, 72, 0x99BBDD
+                ellipsize(handoffStr, maxBannerW),
+                centerX, line3Y, 0x99BBDD
         );
 
         BridgeSelfCheck.Report sc = ArcaneLightClientRuntime.getLastSelfCheck();
-        if (sc != null && sc.pipelineHealthy()) {
+        if (sc != null && sc.pipelineHealthy() && !"poc_diagnostic".equals(sc.packFamily())) {
+            String subsysStr = Component.translatable(
+                    "gui.arcanelight_bridge.status.subsystems",
+                    sc.magicLightOk() ? "✓" : "✗",
+                    sc.voxelShadowOk() ? "✓" : "✗",
+                    sc.waterReflectionOk() ? "✓" : "✗",
+                    sc.volumetricFogOk() ? "✓" : "✗"
+            ).getString();
             graphics.drawCenteredString(
                     this.font,
-                    Component.translatable(
-                            "gui.arcanelight_bridge.status.subsystems",
-                            sc.magicLightOk() ? "✓" : "✗",
-                            sc.voxelShadowOk() ? "✓" : "✗",
-                            sc.waterReflectionOk() ? "✓" : "✗",
-                            sc.volumetricFogOk() ? "✓" : "✗"
-                    ),
-                    centerX, 82, sc.allFourVisualSystemsOk() ? 0x66FFAA : 0xFFDD66
+                    ellipsize(subsysStr, maxBannerW),
+                    centerX, line4Y, sc.allFourVisualSystemsOk() ? 0x66FFAA : 0xFFDD66
             );
         }
     }
@@ -794,9 +952,10 @@ public final class PatcherScreen extends Screen {
         int centerX = this.width / 2;
         int rowLeft = computeRowLeft(centerX);
         int totalW = computeRowWidth();
-        int patchBtnW = 86;
+        int patchBtnW = computePatchBtnWidth(totalW);
         int boxRight = rowLeft + totalW - patchBtnW - 6;
-        int rowY = 120;
+        int rowY = computePatcherListTopY();
+        int rowStep = computePatcherRowStep();
 
         if (detectedPacks.isEmpty()) {
             String emptyKey = scanningPacks
@@ -804,8 +963,8 @@ public final class PatcherScreen extends Screen {
                     : "gui.arcanelight_bridge.no_packs";
             graphics.drawCenteredString(
                     this.font,
-                    Component.translatable(emptyKey),
-                    centerX, rowY + 8, scanningPacks ? 0x99BBDD : 0xAAAAAA
+                    ellipsize(Component.translatable(emptyKey).getString(), Math.max(120, totalW)),
+                    centerX, rowY + 6, scanningPacks ? 0x99BBDD : 0xAAAAAA
             );
             return;
         }
@@ -819,7 +978,7 @@ public final class PatcherScreen extends Screen {
         for (int i = startIdx; i < endIdx; i++) {
             int row = i - startIdx;
             ShaderPackDetector.DetectedPack pack = detectedPacks.get(i);
-            int y = rowY + row * 24;
+            int y = rowY + row * rowStep;
             graphics.fill(rowLeft, y, boxRight, y + 20, 0x77192334);
 
             String tag = familyTag(pack.packFamily());
@@ -832,21 +991,37 @@ public final class PatcherScreen extends Screen {
             int tagW = this.font.width(tag);
             int badgeW = this.font.width(badge);
             int innerPad = 6;
-            int maxNameW = Math.max(40, (boxRight - rowLeft) - innerPad * 2 - tagW - badgeW - 6);
-            String clippedName = ellipsize(pack.displayName(), maxNameW);
+            int badgeX = boxRight - innerPad - badgeW;
+            int maxNameW = Math.max(0, (boxRight - rowLeft) - innerPad * 2 - tagW - badgeW - 6);
 
-            graphics.drawString(this.font, tag, rowLeft + innerPad, y + 6, tagColor);
-            graphics.drawString(this.font, clippedName, rowLeft + innerPad + tagW, y + 6, pack.alreadyPatched() ? 0xCCFFDD : 0xFFFFFF);
-            graphics.drawString(this.font, badge, boxRight - innerPad - badgeW, y + 6, badgeColor);
+            if (rowLeft + innerPad + tagW <= badgeX - 2) {
+                graphics.drawString(this.font, tag, rowLeft + innerPad, y + 6, tagColor);
+            }
+            if (maxNameW > 8) {
+                String clippedName = ellipsize(pack.displayName(), maxNameW);
+                graphics.drawString(this.font, clippedName, rowLeft + innerPad + tagW, y + 6, pack.alreadyPatched() ? 0xCCFFDD : 0xFFFFFF);
+            }
+            graphics.drawString(this.font, badge, badgeX, y + 6, badgeColor);
         }
 
         if (totalPages > 1) {
-            int navY = rowY + rowsPerPage * 24 + 8;
-            graphics.drawCenteredString(
-                    this.font,
-                    Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
-                    centerX, navY, 0x99BBDD
-            );
+            boolean inline = isPatcherNavInline(footerY);
+            if (inline) {
+                if (feedbackLine.getString().isEmpty()) {
+                    graphics.drawCenteredString(
+                            this.font,
+                            Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
+                            centerX, computeFeedbackY(footerY), 0x99BBDD
+                    );
+                }
+            } else {
+                int navY = rowY + (rowsPerPage - 1) * rowStep + 20 + 8;
+                graphics.drawCenteredString(
+                        this.font,
+                        Component.translatable("gui.arcanelight_bridge.page_info", page + 1, totalPages),
+                        centerX, navY, 0x99BBDD
+                );
+            }
         }
     }
 
@@ -880,7 +1055,7 @@ public final class PatcherScreen extends Screen {
         if (text == null || maxWidth <= 0) return "";
         if (this.font.width(text) <= maxWidth) return text;
         int dotsW = this.font.width("...");
-        if (maxWidth <= dotsW) return "...";
+        if (maxWidth <= dotsW) return this.font.plainSubstrByWidth(text, maxWidth);
         return this.font.plainSubstrByWidth(text, maxWidth - dotsW) + "...";
     }
 

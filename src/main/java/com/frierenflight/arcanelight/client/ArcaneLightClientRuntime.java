@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Aling7788565. All Rights Reserved.
+// Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.client;
 
 import com.frierenflight.arcanelight.api.ArcaneLightApi;
@@ -34,8 +34,8 @@ public final class ArcaneLightClientRuntime {
 
     private static final LightGpuBackend BACKEND = new GlLightBackend();
     private static final VoxelOcclusionScanner VOXEL_SCANNER = new VoxelOcclusionScanner();
-    private static final ByteBuffer REUSABLE_DIRECT_4KB = LightBufferLayout.allocateReusableDirectBuffer();
-    private static final FloatBuffer REUSABLE_FLOAT_VIEW = REUSABLE_DIRECT_4KB.asFloatBuffer();
+    private static final ByteBuffer REUSABLE_DIRECT_BUF = LightBufferLayout.allocateReusableDirectBuffer();
+    private static final FloatBuffer REUSABLE_FLOAT_VIEW = REUSABLE_DIRECT_BUF.asFloatBuffer();
     private static final LightStagingBuffer STAGING = new LightStagingBuffer();
     private static final LightBufferLayout.FramePackContext FRAME_CTX = new LightBufferLayout.FramePackContext();
     private static final LiveSceneTestProbe TEST_PROBE = new LiveSceneTestProbe();
@@ -68,8 +68,11 @@ public final class ArcaneLightClientRuntime {
     private static int lastScMaxVol = -1;
     private static boolean lastScMacroSkip = false;
     private static boolean lastScSoftShadows = false;
+    private static boolean lastScXzGrid = false;
     private static int lastScPoints = -1;
     private static int lastScCapsules = -1;
+    private static int lastScSpots = -1;
+    private static int lastScAreas = -1;
 
     private ArcaneLightClientRuntime() {}
 
@@ -137,13 +140,16 @@ public final class ArcaneLightClientRuntime {
                         + ", voxel=" + report.voxelShadowOk()
                         + " (macro=" + report.macroSkipActive() + ", soft=" + report.softShadowsActive() + ")"
                         + ", water=" + report.waterReflectionOk()
+                        + " (xzGrid=" + report.xzGridActive() + ")"
                         + ", vol=" + report.volumetricFogOk()
                         + ", fp32=" + report.fullFloatPrecision());
 
-                if (ArcaneLightConfig.isAutoStatusBannerEnabled()) {
+                boolean isPocPack = (manifest != null && "poc_diagnostic".equals(manifest.packFamily))
+                        || "poc_diagnostic".equals(report.packFamily());
+                if (!isPocPack && ArcaneLightConfig.isAutoStatusBannerEnabled()) {
                     sendPlayerNotice(formatSelfCheckBanner(report), false);
                 }
-                if (freshAutoPatched && report.pipelineHealthy() && ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled()) {
+                if (!isPocPack && freshAutoPatched && report.pipelineHealthy() && ArcaneLightConfig.isAutoTestProbeOnFirstPatchEnabled()) {
                     triggerLiveTestProbe();
                 }
             }
@@ -170,6 +176,15 @@ public final class ArcaneLightClientRuntime {
             @Override
             public LightBufferLayout.UploadStage getActiveUploadStage() {
                 return getUploadStage();
+            }
+
+            @Override
+            public boolean isAbiV20Active() {
+                if (!isBridgeRunning() || packDetector == null) {
+                    return false;
+                }
+                PatchManifest m = packDetector.getActiveManifest();
+                return m != null && m.isAbiV20OrNewer();
             }
         });
 
@@ -300,9 +315,12 @@ public final class ArcaneLightClientRuntime {
         int maxVol = ArcaneLightConfig.getMaxVolumetricLights();
         boolean macroSkip = ArcaneLightConfig.isMacroVoxelSkipEnabled();
         boolean softShadows = ArcaneLightConfig.isSoftVoxelShadowsEnabled();
+        boolean xzGrid = ArcaneLightConfig.isXzReflectionCullingEnabled();
         LightBufferLayout.PackResult packRes = lastPackResult;
         int pts = packRes != null ? packRes.packedPointCount() : 0;
         int caps = packRes != null ? packRes.packedCapsuleCount() : 0;
+        int spots = packRes != null ? packRes.packedSpotCount() : 0;
+        int areas = packRes != null ? packRes.packedAreaCount() : 0;
 
         if (!force && !selfCheckDirty
                 && lastScManifest == m
@@ -319,8 +337,11 @@ public final class ArcaneLightClientRuntime {
                 && lastScMaxVol == maxVol
                 && lastScMacroSkip == macroSkip
                 && lastScSoftShadows == softShadows
+                && lastScXzGrid == xzGrid
                 && lastScPoints == pts
-                && lastScCapsules == caps) {
+                && lastScCapsules == caps
+                && lastScSpots == spots
+                && lastScAreas == areas) {
             return lastSelfCheck;
         }
 
@@ -338,6 +359,7 @@ public final class ArcaneLightClientRuntime {
                 maxVol,
                 macroSkip,
                 softShadows,
+                xzGrid,
                 packRes
         );
         lastSelfCheck = rep;
@@ -355,8 +377,11 @@ public final class ArcaneLightClientRuntime {
         lastScMaxVol = maxVol;
         lastScMacroSkip = macroSkip;
         lastScSoftShadows = softShadows;
+        lastScXzGrid = xzGrid;
         lastScPoints = pts;
         lastScCapsules = caps;
+        lastScSpots = spots;
+        lastScAreas = areas;
         selfCheckDirty = false;
         return rep;
     }
@@ -478,16 +503,20 @@ public final class ArcaneLightClientRuntime {
                     && BACKEND.isReady()
                     && packDetector.isPatchedPackActive()
                     && IrisOculusBridge.isShaderPackInUse()) {
+                PatchManifest m = packDetector.getActiveManifest();
+                boolean flushV20 = m != null && m.isAbiV20OrNewer();
                 STAGING.clear();
                 FRAME_CTX.resetForFrame(
                         0.0, 0.0, 0.0, ++frameCounter,
                         LightBufferLayout.VOXEL_MODE_OFF, 0, 0, 0,
                         false, 0.0f, 0.0f, null, null
                 );
+                FRAME_CTX.abiV20Enabled = flushV20;
+                FRAME_CTX.allowXzGridCulling = false;
                 LightBufferLayout.packSoA(
                         REUSABLE_FLOAT_VIEW, STAGING, ArcaneLightConfig.toPackConfig(), FRAME_CTX
                 );
-                BACKEND.upload(REUSABLE_DIRECT_4KB);
+                BACKEND.upload(REUSABLE_DIRECT_BUF, flushV20);
                 lastUploadedEmpty = true;
             }
             lastPackResult = LightBufferLayout.PackResult.EMPTY;
@@ -513,9 +542,21 @@ public final class ArcaneLightClientRuntime {
 
         frameCounter++;
 
-        boolean hasLights = !STAGING.isEmpty();
-        if (!hasLights) {
-            // Idle-Skip Gate: once an empty header has been uploaded, skip packing and GL uploads (0 GL calls!)
+        PatchManifest activeManifest = packDetector.getActiveManifest();
+        boolean abiV12 = activeManifest != null && activeManifest.isAbiV12OrNewer();
+        boolean abiV13 = activeManifest != null && activeManifest.isAbiV13OrNewer();
+        boolean abiV20 = activeManifest != null && activeManifest.isAbiV20OrNewer();
+        boolean isPocPack = activeManifest != null && "poc_diagnostic".equals(activeManifest.packFamily);
+
+        LightBufferLayout.PackConfig packCfg = ArcaneLightConfig.toPackConfig();
+        boolean hasPotentialLights = packCfg.globalStrength() > 1.0e-4f
+                && ((STAGING.pointCount() > 0 && packCfg.maxActivePoints() > 0)
+                || (STAGING.capsuleCount() > 0 && packCfg.maxActiveCapsules() > 0)
+                || (abiV20 && STAGING.spotCount() > 0 && packCfg.maxActiveSpots() > 0)
+                || (abiV20 && STAGING.areaCount() > 0 && packCfg.maxActiveAreas() > 0));
+        if (!hasPotentialLights && !isPocPack) {
+            STAGING.clear();
+            // Idle-Skip Gate: once an empty header has been uploaded, skip packing, voxel scans, and GL uploads (0 GL calls!)
             if (lastUploadedEmpty && BACKEND.isReady()) {
                 lastPackResult = LightBufferLayout.PackResult.EMPTY;
                 return;
@@ -525,33 +566,33 @@ public final class ArcaneLightClientRuntime {
                     LightBufferLayout.VOXEL_MODE_OFF, 0, 0, 0,
                     false, 0.0f, 0.0f, null, null
             );
+            FRAME_CTX.abiV20Enabled = abiV20;
+            FRAME_CTX.allowXzGridCulling = false;
             lastPackResult = LightBufferLayout.packSoA(
-                    REUSABLE_FLOAT_VIEW, STAGING, ArcaneLightConfig.toPackConfig(), FRAME_CTX
+                    REUSABLE_FLOAT_VIEW, STAGING, packCfg, FRAME_CTX
             );
-            BACKEND.upload(REUSABLE_DIRECT_4KB);
+            BACKEND.upload(REUSABLE_DIRECT_BUF, abiV20);
             lastUploadedEmpty = true;
             return;
         }
 
-        PatchManifest activeManifest = packDetector.getActiveManifest();
-        boolean abiV12 = activeManifest != null && activeManifest.isAbiV12OrNewer();
-        boolean abiV13 = activeManifest != null && activeManifest.isAbiV13OrNewer();
         if (!abiV12 && !warnedLegacyManifest) {
             warnedLegacyManifest = true;
             System.out.println("[ArcaneLightBridge] Active shader pack '" + packDetector.getCachedPackName()
                     + "' was patched for legacy ABI "
                     + (activeManifest != null ? activeManifest.abiVersion : "1.1")
-                    + ". Re-patch in Studio (']') to enable ABI v1.3 Toroidal Voxel Shadows, 4x4x4 Macro-Skip & Soft Penumbra.");
-        } else if (abiV12 && !abiV13 && !warnedLegacyManifest) {
+                    + ". Re-patch in Studio (']') to enable ABI v2.0 Spot/Area/Ring Lights, 6x6 XZ Reflection Grid, Macro-Skip & Soft Penumbra.");
+        } else if (abiV12 && !abiV20 && !warnedLegacyManifest) {
             warnedLegacyManifest = true;
             System.out.println("[ArcaneLightBridge] Active shader pack '" + packDetector.getCachedPackName()
-                    + "' uses ABI 1.2 (256x128 compatibility mode active). Re-patch in Studio (']') to unlock ABI v1.3 4x4x4 Macro-Empty Skip & Soft Penumbra Voxel Shadows.");
+                    + "' uses legacy ABI " + activeManifest.abiVersion
+                    + " (64x4 compatibility mode active). Re-patch in Studio (']') to unlock ABI v2.0 Spot/Area/Ring Lights & 6x6 XZ Reflection Culling.");
         }
 
         // Scan/upload the Toroidal 64x64x64 Voxel Grid: 256x130 (with 4x4x4 macro rows) for ABI v1.3+, 256x128 for legacy v1.2
         float voxelMode = LightBufferLayout.VOXEL_MODE_OFF;
         int origX = 0, origY = 0, origZ = 0;
-        if (abiV12) {
+        if (abiV12 && hasPotentialLights) {
             boolean voxelAbiChanged = (lastUploadedVoxelAbi13 == null || lastUploadedVoxelAbi13.booleanValue() != abiV13);
             if (voxelAbiChanged) {
                 VOXEL_SCANNER.reset();
@@ -581,12 +622,15 @@ public final class ArcaneLightClientRuntime {
         }
 
         boolean allowTileCulling = abiV12 && !BACKEND.isHalfFloatFallback();
+        boolean allowXzGrid = abiV20 && !BACKEND.isHalfFloatFallback() && ArcaneLightConfig.isXzReflectionCullingEnabled();
         FRAME_CTX.resetForFrame(
                 camPos.x, camPos.y, camPos.z, frameCounter,
                 voxelMode, origX, origY, origZ,
                 allowTileCulling, invRtW, invRtH,
                 modelView16, projection16
         );
+        FRAME_CTX.abiV20Enabled = abiV20;
+        FRAME_CTX.allowXzGridCulling = allowXzGrid;
         FRAME_CTX.enableSecondaryVoxelTier = true;
         FRAME_CTX.enableMacroVoxelSkip = abiV13 && ArcaneLightConfig.isMacroVoxelSkipEnabled();
         FRAME_CTX.enableSoftVoxelShadows = abiV13 && ArcaneLightConfig.isSoftVoxelShadowsEnabled();
@@ -596,12 +640,16 @@ public final class ArcaneLightClientRuntime {
         lastPackResult = LightBufferLayout.packSoA(
                 REUSABLE_FLOAT_VIEW,
                 STAGING,
-                ArcaneLightConfig.toPackConfig(),
+                packCfg,
                 FRAME_CTX
         );
         STAGING.clear();
-        BACKEND.upload(REUSABLE_DIRECT_4KB);
-        lastUploadedEmpty = (lastPackResult.packedPointCount() == 0 && lastPackResult.packedCapsuleCount() == 0);
+        boolean emptyResult = (lastPackResult.totalActiveLights() == 0);
+        if (!isPocPack && emptyResult && lastUploadedEmpty && BACKEND.isReady()) {
+            return;
+        }
+        BACKEND.upload(REUSABLE_DIRECT_BUF, abiV20);
+        lastUploadedEmpty = emptyResult;
     }
 
     /** Executes auto-patch coordinator, disconnect detection, and live test probe ticks strictly between frames. */
@@ -635,8 +683,11 @@ public final class ArcaneLightClientRuntime {
             LiveSceneTestProbe.ProbeSummary summary = TEST_PROBE.tickAndObserve(lastPackResult, BACKEND.isVoxelReady());
             if (summary != null && inWorld) {
                 if (summary.passed()) {
+                    String key = summary.allFourTypesPacked()
+                            ? "gui.arcanelight_bridge.probe.passed_v2"
+                            : "gui.arcanelight_bridge.probe.passed";
                     sendPlayerNotice(Component.translatable(
-                            "gui.arcanelight_bridge.probe.passed",
+                            key,
                             summary.verifiedFrames(),
                             summary.sawVoxelReady() ? "✓" : "✗"
                     ), false);

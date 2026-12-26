@@ -75,7 +75,7 @@
       "matchMode": "FIRST_MATCHING_FILE",
       "optional": true,
       "requiresRule": "comp_main_lighting_include",
-      "checkSamplerBudget": false,
+      "checkSamplerBudget": true,
       "guardMarker": "ALB_COMP_WATER_REFLECT_V1",
       "anchors": [
         { "type": "REGEX", "pattern": "(?m)^\\s*color\\.rgb\\s*=\\s*mix\\(color\\.rgb\\s*,\\s*reflection\\.rgb\\s*,\\s*fresnelM\\)\\s*;", "position": "BEFORE" }
