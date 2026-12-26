@@ -60,6 +60,17 @@
   "gui.arcanelight_bridge.opt.auto_patch": "Auto-Patch & Switch: %s",
   "gui.arcanelight_bridge.opt.auto_banner": "Auto-Status Banner: %s",
   "gui.arcanelight_bridge.opt.auto_test_probe": "Auto Test Probe (1st Patch): %s",
+  "gui.arcanelight_bridge.loading.title": "Arcane Light Bridge",
+  "gui.arcanelight_bridge.loading.patching": "Preparing shader pack: %s",
+  "gui.arcanelight_bridge.loading.upgrading": "Upgrading shader pack to ABI 2.0: %s",
+  "gui.arcanelight_bridge.loading.compiling": "Compiling shaders: %s",
+  "gui.arcanelight_bridge.loading.reloading": "Reloading active shader pack...",
+  "gui.arcanelight_bridge.loading.patch_detail": "Step 1 / 2 • Injecting Arcane Light Bridge & syncing settings",
+  "gui.arcanelight_bridge.loading.please_wait": "This only takes a moment — please wait.",
+  "gui.arcanelight_bridge.loading.compile_detail_1": "Step 2 / 2 • Building GPU shader cache — the game is NOT frozen",
+  "gui.arcanelight_bridge.loading.compile_detail_2": "First-time compilation may take 15-60s; subsequent loads are almost instant.",
+  "gui.arcanelight_bridge.loading.footer_version": "Version: %s  |  ABI %s",
+  "gui.arcanelight_bridge.tip.direct_select": "Tip: Select '<Pack> + ArcaneLightBridge' directly in Shader Packs to skip double-loading.",
   "gui.arcanelight_bridge.on": "ON",
   "gui.arcanelight_bridge.off": "OFF"
 }

@@ -362,8 +362,8 @@ public final class VoxelOcclusionScanner {
     private void scanRegionSolidOnly(
             ClientLevel level, int rx0, int rx1, int ry0, int ry1, int rz0, int rz1
     ) {
-        int minBuildY = level.getMinBuildHeight();
-        int maxBuildY = level.getMaxBuildHeight();
+        int minBuildY = McClientCompat.getMinY(level);
+        int maxBuildY = McClientCompat.getMaxYExclusive(level);
         int clampedMinY = Math.max(ry0, minBuildY);
         int clampedMaxY = Math.min(ry1, maxBuildY);
         if (clampedMinY >= clampedMaxY) {

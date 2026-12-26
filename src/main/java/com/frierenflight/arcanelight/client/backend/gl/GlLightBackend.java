@@ -3,14 +3,14 @@ package com.frierenflight.arcanelight.client.backend.gl;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
 import com.frierenflight.arcanelight.backend.LightGpuBackend;
-import com.mojang.blaze3d.systems.RenderSystem;
+import com.frierenflight.arcanelight.client.McClientCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 
 import java.nio.ByteBuffer;
 
 /**
- * OpenGL 3.3+ GPU backend for Iris (NeoForge 1.21.1), Oculus (Forge 1.20.1), and macOS.
+ * OpenGL 3.3+ GPU backend for Iris (NeoForge &amp; Fabric 1.20.1 / 1.21.1 / 1.21.4), Oculus (Forge 1.20.1), and macOS.
  * Registers BOTH {@link AlbFloatDataTexture} ({@code arcanelight_bridge:dynamic/light_data}, 64x8 ABI v2.0 / 64x4 legacy)
  * and {@link AlbVoxelOcclusionTexture} ({@code arcanelight_bridge:dynamic/voxel_data}, 256x130 R8) into
  * Minecraft's {@code TextureManager} with double-buffered PBO uploads.
@@ -21,9 +21,9 @@ public final class GlLightBackend implements LightGpuBackend {
     public static final String DYNAMIC_TEX_PATH = "dynamic/light_data";
     public static final String VOXEL_TEX_PATH = "dynamic/voxel_data";
     public static final ResourceLocation LIGHT_TEXTURE_ID =
-            ResourceLocation.fromNamespaceAndPath(MODID, DYNAMIC_TEX_PATH);
+            McClientCompat.resourceLocation(MODID, DYNAMIC_TEX_PATH);
     public static final ResourceLocation VOXEL_TEXTURE_ID =
-            ResourceLocation.fromNamespaceAndPath(MODID, VOXEL_TEX_PATH);
+            McClientCompat.resourceLocation(MODID, VOXEL_TEX_PATH);
 
     private volatile AlbFloatDataTexture texture;
     private volatile AlbVoxelOcclusionTexture voxelTexture;
@@ -50,7 +50,7 @@ public final class GlLightBackend implements LightGpuBackend {
         if (mc == null || mc.getTextureManager() == null) {
             return;
         }
-        Runnable doReg = () -> {
+        McClientCompat.enqueueRenderCall(() -> {
             if (!registered && mc.getTextureManager() != null) {
                 if (texture == null) {
                     texture = new AlbFloatDataTexture();
@@ -58,17 +58,46 @@ public final class GlLightBackend implements LightGpuBackend {
                 if (voxelTexture == null) {
                     voxelTexture = new AlbVoxelOcclusionTexture();
                 }
-                // TextureManager.register() already invokes loadTexture() -> tex.load()
+                // On MC 1.20.1/1.21.1 TextureManager.register() invokes load(ResourceManager);
+                // on MC 1.21.4 register() no longer calls load(), so we explicitly allocate if needed.
+                mc.getTextureManager().register(LIGHT_TEXTURE_ID, texture);
+                mc.getTextureManager().register(VOXEL_TEXTURE_ID, voxelTexture);
+                if (!texture.isAllocated()) {
+                    texture.reloadTexture();
+                }
+                if (!voxelTexture.isAllocated()) {
+                    voxelTexture.reloadTexture();
+                }
+                registered = true;
+            }
+        });
+    }
+
+    @Override
+    public void onResourceReload() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getTextureManager() == null) {
+            return;
+        }
+        McClientCompat.enqueueRenderCall(() -> {
+            if (mc.getTextureManager() == null) {
+                return;
+            }
+            if (texture == null) {
+                texture = new AlbFloatDataTexture();
+            }
+            if (voxelTexture == null) {
+                voxelTexture = new AlbVoxelOcclusionTexture();
+            }
+            if (!registered) {
                 mc.getTextureManager().register(LIGHT_TEXTURE_ID, texture);
                 mc.getTextureManager().register(VOXEL_TEXTURE_ID, voxelTexture);
                 registered = true;
             }
-        };
-        if (RenderSystem.isOnRenderThread()) {
-            doReg.run();
-        } else {
-            RenderSystem.recordRenderCall(doReg::run);
-        }
+            // Ensure both textures have valid GPU storage after F3+T across MC 1.20.1..1.21.4
+            texture.reloadTexture();
+            voxelTexture.reloadTexture();
+        });
     }
 
     @Override

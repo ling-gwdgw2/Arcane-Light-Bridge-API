@@ -245,6 +245,103 @@ vec2 albRaySegmentClosest(vec3 rayDir, float maxRayDist, vec3 a, vec3 b) {
     return vec2(length(rayDir * s - (a + v * u)), s);
 }
 
+// Analytical intersection of camera ray [0.15, maxRayDist] with a conservative bounding cylinder
+// of radius `radius` and axial span [-radius, segLen + radius] around capsule segment [a, b].
+// Returns vec2(sLo, sHi) with sHi <= sLo on miss; completely singularity-free for close-up & parallel rays.
+vec2 albRayCapsuleInterval(vec3 rayDir, float maxRayDist, vec3 a, vec3 b, float radius) {
+    vec3 v = b - a;
+    float vv = dot(v, v);
+    if (vv <= 1.0e-5) {
+        float bSph = dot(a, rayDir);
+        float cSph = dot(a, a) - radius * radius;
+        float discSph = bSph * bSph - cSph;
+        if (discSph <= 0.0) {
+            return vec2(1.0, 0.0);
+        }
+        float sqSph = sqrt(discSph);
+        return vec2(max(0.15, bSph - sqSph), min(maxRayDist, bSph + sqSph));
+    }
+
+    float segLen = sqrt(vv);
+    vec3 axis = v / segLen;
+    float dPar = dot(rayDir, axis);
+    float oPar = -dot(a, axis);
+    vec3 dPerp = rayDir - axis * dPar;
+    vec3 oPerp = -a - axis * oPar;
+
+    float A = dot(dPerp, dPerp);
+    float B = dot(dPerp, oPerp);
+    float C = dot(oPerp, oPerp) - radius * radius;
+
+    float sLo = 0.15;
+    float sHi = maxRayDist;
+
+    if (A > 1.0e-6) {
+        float disc = B * B - A * C;
+        if (disc <= 0.0) {
+            return vec2(1.0, 0.0);
+        }
+        float sq = sqrt(disc);
+        float r1 = 0.0;
+        float r2 = 0.0;
+        if (B >= 0.0) {
+            float q = -(B + sq);
+            r1 = q / A;
+            if (abs(q) > 1.0e-6) {
+                r2 = C / q;
+            } else {
+                r2 = (-B + sq) / A;
+            }
+        } else {
+            float q = -(B - sq);
+            r2 = q / A;
+            if (abs(q) > 1.0e-6) {
+                r1 = C / q;
+            } else {
+                r1 = (-B - sq) / A;
+            }
+        }
+        if (r1 > r2) {
+            float tmp = r1;
+            r1 = r2;
+            r2 = tmp;
+        }
+        sLo = max(sLo, r1);
+        sHi = min(sHi, r2);
+    } else if (C > 0.0) {
+        return vec2(1.0, 0.0);
+    }
+
+    if (abs(dPar) > 1.0e-5) {
+        float t0 = (-radius - oPar) / dPar;
+        float t1 = (segLen + radius - oPar) / dPar;
+        if (t0 > t1) {
+            float tmpT = t0;
+            t0 = t1;
+            t1 = tmpT;
+        }
+        sLo = max(sLo, t0);
+        sHi = min(sHi, t1);
+    } else if (oPar < -radius || oPar > segLen + radius) {
+        return vec2(1.0, 0.0);
+    }
+
+    return vec2(sLo, sHi);
+}
+
+// Analytical intersection of camera ray [0.15, maxRayDist] with sphere(center, radius).
+// Returns vec2(sLo, sHi) with sHi <= sLo on miss.
+vec2 albRaySphereInterval(vec3 rayDir, float maxRayDist, vec3 center, float radius) {
+    float bSph = dot(center, rayDir);
+    float cSph = dot(center, center) - radius * radius;
+    float disc = bSph * bSph - cSph;
+    if (disc <= 0.0) {
+        return vec2(1.0, 0.0);
+    }
+    float sq = sqrt(disc);
+    return vec2(max(0.15, bSph - sq), min(maxRayDist, bSph + sq));
+}
+
 // Exact analytical intersection of camera ray [0.15, maxRayDist] with a Spot cone + bounding sphere.
 // Returns vec2(sLo, sHi) with sHi <= sLo on miss; completely singularity-free for parallel & grazing rays.
 vec2 albRaySpotConeInterval(vec3 rayDir, float maxRayDist, vec3 spotPos, vec3 spotDir, float cosOuter, float maxR) {
@@ -492,7 +589,7 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
         }
     }
 
-    // 2. Capsule / Beam Lights granted volumetric budget
+    // 2. Capsule / Beam Lights granted volumetric budget (dual-scale stratified integration: zero close-up nearFade cliff)
     bool evalCapsules = (capCount > 0) && (!useTileMask || (tileMask.z >= 0.5 || tileMask.w >= 0.5));
     if (evalCapsules) {
         for (int j = 0; j < 32; j++) {
@@ -516,34 +613,96 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
             vec4 c0 = albFetchVec4(base);
             vec4 c1 = albFetchVec4(base + 1);
             float maxR = c0.w;
+            float rWide = maxR * 0.90;
 
-            vec2 res = albRaySegmentClosest(worldRayDir, maxRayDist, c0.xyz, c1.xyz);
-            float d = res.x;
-            float s = res.y;
-            if (d >= maxR * 0.90) continue;
+            vec2 wideIv = albRayCapsuleInterval(worldRayDir, maxRayDist, c0.xyz, c1.xyz, rWide);
+            float segSpan = wideIv.y - wideIv.x;
+            if (segSpan <= 0.02) continue;
 
-            vec3 samplePt = worldRayDir * s;
             vec3 ab = c1.xyz - c0.xyz;
             float abSq = dot(ab, ab);
-            float u = abSq > 1.0e-5 ? clamp(dot(samplePt - c0.xyz, ab) / abSq, 0.0, 1.0) : 0.0;
-            vec3 beamPt = c0.xyz + ab * u;
-            float vis = albVolumetricVoxelVisV13(samplePt, beamPt, vMeta0, origModX, origModY, origModZ, macroSkipOn);
-            if (vis <= 0.01) continue;
-
             float coreR = abs(c1.w);
-            float darkMask = 1.0;
-            if (c1.w < 0.0) {
-                darkMask = smoothstep(coreR * 0.78, coreR * 1.42, d);
-            }
-
-            float edgeFade = 1.0 - smoothstep(maxR * 0.18, maxR * 0.90, d);
+            bool hasVoidCore = c1.w < 0.0;
             float tightR = clamp(coreR * 2.2 + 0.6, 0.7, 3.2);
             float wideR = clamp(maxR * 0.24, 2.0, 7.5);
-            float tightGlow = exp(-(d * d) / max(tightR * tightR, 0.15));
-            float wideGlow = exp(-d / wideR);
-            float nearFade = smoothstep(0.45, 2.0, s);
+            float rTight = min(tightR * 2.6, rWide);
+            float wideNorm = segSpan / (segSpan + 2.0 * wideR);
 
-            scatter += c2.rgb * ((tightGlow * 0.18 + wideGlow * 0.14) * volW * darkMask * nearFade * edgeFade * vis);
+            float wideAccum = 0.0;
+            float peakScore = 0.0;
+            vec3 peakSamplePt = worldRayDir * (0.5 * (wideIv.x + wideIv.y));
+            vec3 peakBeamPt = c0.xyz;
+
+            for (int tIdx = 0; tIdx < 4; tIdx++) {
+                float sTap = mix(wideIv.x, wideIv.y, (float(tIdx) + 0.5) * 0.25);
+                vec3 tapPt = worldRayDir * sTap;
+                float u = 0.0;
+                if (abSq > 1.0e-5) {
+                    u = clamp(dot(tapPt - c0.xyz, ab) / abSq, 0.0, 1.0);
+                }
+                vec3 beamPt = c0.xyz + ab * u;
+                float d = length(tapPt - beamPt);
+                if (d >= rWide) continue;
+
+                float darkMask = 1.0;
+                if (hasVoidCore) {
+                    darkMask = smoothstep(coreR * 0.78, coreR * 1.42, d);
+                }
+                float edgeFade = 1.0 - smoothstep(maxR * 0.18, rWide, d);
+                float nearFade = smoothstep(0.45, 2.0, sTap);
+                float wTap = exp(-d / wideR) * darkMask * nearFade * edgeFade;
+                wideAccum += wTap;
+                float tapScore = wTap * wideNorm * 0.44;
+                if (tapScore > peakScore) {
+                    peakScore = tapScore;
+                    peakSamplePt = tapPt;
+                    peakBeamPt = beamPt;
+                }
+            }
+            float capScatter = (wideAccum * 0.25) * wideNorm * 0.44;
+
+            // Dedicated tight inner-capsule interval captures crisp beam core at any distance without undersampling
+            vec2 tightIv = albRayCapsuleInterval(worldRayDir, maxRayDist, c0.xyz, c1.xyz, rTight);
+            float tSpan = tightIv.y - tightIv.x;
+            if (tSpan > 0.02) {
+                float tightNorm = tSpan / (tSpan + 2.0 * tightR);
+                float tightDenom = max(tightR * tightR, 0.15);
+                float tightAccum = 0.0;
+                for (int tIdx = 0; tIdx < 4; tIdx++) {
+                    float sTap = mix(tightIv.x, tightIv.y, (float(tIdx) + 0.5) * 0.25);
+                    vec3 tapPt = worldRayDir * sTap;
+                    float u = 0.0;
+                    if (abSq > 1.0e-5) {
+                        u = clamp(dot(tapPt - c0.xyz, ab) / abSq, 0.0, 1.0);
+                    }
+                    vec3 beamPt = c0.xyz + ab * u;
+                    float d = length(tapPt - beamPt);
+                    if (d >= rTight) continue;
+
+                    float darkMask = 1.0;
+                    if (hasVoidCore) {
+                        darkMask = smoothstep(coreR * 0.78, coreR * 1.42, d);
+                    }
+                    float edgeFade = 1.0 - smoothstep(maxR * 0.18, rWide, d);
+                    float tightWin = 1.0 - smoothstep(rTight * 0.45, rTight, d);
+                    float nearFade = smoothstep(0.45, 2.0, sTap);
+                    float tTap = exp(-(d * d) / tightDenom) * darkMask * nearFade * edgeFade * tightWin;
+                    tightAccum += tTap;
+                    float tapScore = tTap * tightNorm * 0.80;
+                    if (tapScore > peakScore) {
+                        peakScore = tapScore;
+                        peakSamplePt = tapPt;
+                        peakBeamPt = beamPt;
+                    }
+                }
+                capScatter += (tightAccum * 0.25) * tightNorm * 0.80;
+            }
+
+            if (capScatter <= 1.0e-5) continue;
+            float vis = albVolumetricVoxelVisV13(peakSamplePt, peakBeamPt, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+            if (vis <= 0.01) continue;
+
+            scatter += c2.rgb * (capScatter * volW * vis);
         }
     }
 
@@ -616,7 +775,7 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
         }
     }
 
-    // 4. ABI v2.0 Unified Planar Area / Ring / Disc / Rect Volumetric Halo
+    // 4. ABI v2.0 Unified Planar Area / Ring / Disc / Rect Volumetric Halo (dual-scale spherical interval: zero close-up cliff)
     bool evalAreas = (areaCount > 0) && (!useExtTileMask || (extTileMask.y >= 0.5));
     if (evalAreas) {
         for (int m = 0; m < 16; m++) {
@@ -637,7 +796,7 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
             float outerOrHalfW = abs(a1.w);
 
             // Evaluate single-sided visibility from camera's signed side of the emitter plane (-dot(a0, a1))
-            // so plane-intersection samples (on-plane dot == 0) never bleed on the dark back or dim the emitting front.
+            // so plane-intersection samples never bleed on the dark back or dim the emitting front.
             float sideFade = 1.0;
             if (a1.w < 0.0) {
                 float sideDot = -dot(a0.xyz, a1.xyz);
@@ -645,40 +804,81 @@ vec3 albEvaluateVolumetricScatterUv(vec3 worldRayDir, float sceneDist, float fog
                 sideFade = smoothstep(-0.20, 0.25, sideDot);
             }
 
-            float s = clamp(dot(a0.xyz, worldRayDir), 0.15, maxRayDist);
-            vec3 samplePt = worldRayDir * s;
-            vec3 emitPt = albVolAreaClosestPoint(samplePt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
-            float d = length(samplePt - emitPt);
-
-            // Also evaluate clamped ray-plane intersection so oblique rays track wide rings & portals accurately
-            float planeDenom = dot(worldRayDir, a1.xyz);
-            if (abs(planeDenom) > 1.0e-3) {
-                float tPlane = dot(a0.xyz, a1.xyz) / planeDenom;
-                if (tPlane > 0.0) {
-                    float sPlane = clamp(tPlane, 0.15, maxRayDist);
-                    vec3 planePt = worldRayDir * sPlane;
-                    vec3 planeEmitPt = albVolAreaClosestPoint(planePt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
-                    float dPlane = length(planePt - planeEmitPt);
-                    if (dPlane < d) {
-                        s = sPlane;
-                        samplePt = planePt;
-                        emitPt = planeEmitPt;
-                        d = dPlane;
-                    }
-                }
+            float shapeExtent = outerOrHalfW;
+            if (a3.w < -1.0e-4) {
+                shapeExtent = length(vec2(outerOrHalfW, -a3.w));
             }
+            float rCutoff = maxR * 0.85;
+            float rWide = rCutoff + shapeExtent;
 
-            if (d >= maxR * 0.85) continue;
+            vec2 wideIv = albRaySphereInterval(worldRayDir, maxRayDist, a0.xyz, rWide);
+            float segSpan = wideIv.y - wideIv.x;
+            if (segSpan <= 0.02) continue;
 
-            float vis = albVolumetricVoxelVisV13(samplePt, emitPt, vMeta0, origModX, origModY, origModZ, macroSkipOn);
-            if (vis <= 0.01) continue;
-
-            float edgeFade = 1.0 - smoothstep(maxR * 0.15, maxR * 0.85, d);
             float haloR = clamp(maxR * 0.22, 1.1, 6.0);
             float coreSpread = clamp(outerOrHalfW * 0.6 + 0.45, 0.5, 3.0);
-            float glow = exp(-d / haloR) * 0.13 + exp(-(d * d) / max(coreSpread * coreSpread, 0.25)) * 0.11;
-            float nearFade = smoothstep(0.35, 1.8, s);
-            scatter += a2.rgb * (glow * volW * nearFade * edgeFade * sideFade * vis);
+            float wideNorm = segSpan / (segSpan + 2.0 * haloR);
+
+            float wideAccum = 0.0;
+            float peakScore = 0.0;
+            vec3 peakSamplePt = worldRayDir * (0.5 * (wideIv.x + wideIv.y));
+            vec3 peakEmitPt = a0.xyz;
+
+            for (int tIdx = 0; tIdx < 4; tIdx++) {
+                float sTap = mix(wideIv.x, wideIv.y, (float(tIdx) + 0.5) * 0.25);
+                vec3 tapPt = worldRayDir * sTap;
+                vec3 emitPt = albVolAreaClosestPoint(tapPt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+                float d = length(tapPt - emitPt);
+                if (d >= rCutoff) continue;
+
+                float edgeFade = 1.0 - smoothstep(maxR * 0.15, rCutoff, d);
+                float nearFade = smoothstep(0.35, 1.8, sTap);
+                float wTap = exp(-d / haloR) * edgeFade * nearFade;
+                wideAccum += wTap;
+                float tapScore = wTap * wideNorm * 0.33;
+                if (tapScore > peakScore) {
+                    peakScore = tapScore;
+                    peakSamplePt = tapPt;
+                    peakEmitPt = emitPt;
+                }
+            }
+            float areaScatter = (wideAccum * 0.25) * wideNorm * 0.33;
+
+            float tCutoff = min(coreSpread * 2.5, rCutoff);
+            float rTight = min(tCutoff + shapeExtent, rWide);
+            vec2 tightIv = albRaySphereInterval(worldRayDir, maxRayDist, a0.xyz, rTight);
+            float tSpan = tightIv.y - tightIv.x;
+            if (tSpan > 0.02) {
+                float tightNorm = tSpan / (tSpan + 2.0 * coreSpread);
+                float coreDenom = max(coreSpread * coreSpread, 0.25);
+                float tightAccum = 0.0;
+                for (int tIdx = 0; tIdx < 4; tIdx++) {
+                    float sTap = mix(tightIv.x, tightIv.y, (float(tIdx) + 0.5) * 0.25);
+                    vec3 tapPt = worldRayDir * sTap;
+                    vec3 emitPt = albVolAreaClosestPoint(tapPt, a0.xyz, a1.xyz, a3.xyz, outerOrHalfW, a3.w);
+                    float d = length(tapPt - emitPt);
+                    if (d >= tCutoff) continue;
+
+                    float edgeFade = 1.0 - smoothstep(maxR * 0.15, rCutoff, d);
+                    float tightWin = 1.0 - smoothstep(tCutoff * 0.45, tCutoff, d);
+                    float nearFade = smoothstep(0.35, 1.8, sTap);
+                    float tTap = exp(-(d * d) / coreDenom) * edgeFade * tightWin * nearFade;
+                    tightAccum += tTap;
+                    float tapScore = tTap * tightNorm * 0.28;
+                    if (tapScore > peakScore) {
+                        peakScore = tapScore;
+                        peakSamplePt = tapPt;
+                        peakEmitPt = emitPt;
+                    }
+                }
+                areaScatter += (tightAccum * 0.25) * tightNorm * 0.28;
+            }
+
+            if (areaScatter <= 1.0e-5) continue;
+            float vis = albVolumetricVoxelVisV13(peakSamplePt, peakEmitPt, vMeta0, origModX, origModY, origModZ, macroSkipOn);
+            if (vis <= 0.01) continue;
+
+            scatter += a2.rgb * (areaScatter * volW * sideFade * vis);
         }
     }
 

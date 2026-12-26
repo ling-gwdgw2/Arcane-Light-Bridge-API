@@ -1,6 +1,6 @@
 # Arcane Light Bridge (`arcanelight_bridge`)
 
-**Version `1.1.0` (GPU ABI `v2.0`) · License: Apache-2.0** — **Graphics-API-Agnostic Dynamic Point, Capsule, Spot & Planar Area/Ring/Disc/Rect Light Bridge, Real-Time 3D Voxel Soft Penumbra Shadows (`4×4×4` Macro-Skip), `6×6` World-XZ Accelerated Water/Glass Mirror Reflections, Volumetric Fog, and Zero-Setup Local Shader Pack Patcher for Minecraft (NeoForge 1.21.1 + Iris & Forge 1.20.1 + Oculus)**
+**Version `1.2.0` (GPU ABI `v2.0`) · License: Apache-2.0** — **Graphics-API-Agnostic Dynamic Point, Capsule, Spot & Planar Area/Ring/Disc/Rect Light Bridge, Real-Time 3D Voxel Soft Penumbra Shadows (`4×4×4` Macro-Skip), `6×6` World-XZ Accelerated Water/Glass Mirror Reflections, Volumetric Fog, and Zero-Setup Local Shader Pack Patcher for Minecraft (NeoForge `1.21.1` & `1.21.4` + Iris, Forge `1.20.1` + Oculus, and Fabric `1.20.1` / `1.21.1` / `1.21.4` + Iris & ModMenu)**
 
 > **Developer & Architecture Documentation**:
 > - System & Rendering Architecture (ABI v2.0 `64×8` 8 KB Buffer, Spot/Area/Ring Analytical MRP, `6×6` World-XZ Reflection Grid, Toroidal `64×64×64` Voxel Occlusion, GLSL/Vulkan Contract): **[ARCHITECTURE.md](ARCHITECTURE.md)**
@@ -46,12 +46,12 @@ External user/pack-author recipes can also be dropped into `config/arcanelight_b
 
 ## Usage
 
-1. Install **Arcane Light Bridge** alongside **Iris** (NeoForge `1.21.1`) or **Oculus** (Forge `1.20.1`) and optionally **Zoltraak: Cinematic Edition (2.0.3+)**.
+1. Install **Arcane Light Bridge** alongside **Iris** (NeoForge `1.21.1` / `1.21.4` or Fabric `1.20.1` / `1.21.1` / `1.21.4` + Fabric API + optional ModMenu) or **Oculus** (Forge `1.20.1`), and optionally **Zoltraak: Cinematic Edition (2.0.3+)**.
 2. Put any supported unmodified shader pack `.zip`/folder in `.minecraft/shaderpacks/` and select it in Iris/Oculus — **Auto-Patch & Switch** handles patching, ABI v2.0 upgrades, `.txt` settings sync, and activation automatically!
-3. Press **`]`** in-game (or open **Mods → Arcane Light Bridge → Config**) anytime to open **Arcane Light Bridge Studio**:
+3. Press **`]`** in-game (or open **Mods → Arcane Light Bridge → Config** / **ModMenu → Arcane Light Bridge**) anytime to open **Arcane Light Bridge Studio**:
    - Inspect live **4-Subsystem Health** (`Magic ✓ | Voxel ✓ | Water ✓ | Fog ✓`) and live active counts (`P / C / S / A`), or trigger an 8-second **Test Scene** showcasing all 4 light types.
    - Manually Patch / Re-Patch / **PoC Pack** across paginated pack lists.
-   - Tune GPU budgets & live toggles under **Lighting & Budget** (`Max Points/Capsules/Spots/Areas`, `Shadow Casters`, `Soft Voxel Shadows`, `Macro Voxel Skip`, `XZ Water Reflection Grid`, `Auto-Patch & Switch`, `Auto-Status Banner`, `Auto Test Probe`).
+   - Tune GPU budgets & live toggles under **Lighting & Budget** (`Max Points/Capsules/Spots/Areas`, `Shadow Casters`, `Soft Voxel Shadows`, `Macro Voxel Skip`, `XZ Water Reflection Grid`, `Auto-Patch & Switch`, `Auto-Status Banner`, `Auto Test Probe`), persisted atomically to loader-agnostic `config/arcanelight_bridge-client.toml`.
 
 ---
 
@@ -62,7 +62,7 @@ See **[DEVELOPER_API_GUIDE.md](DEVELOPER_API_GUIDE.md)** for Maven/JitPack setup
 **Gradle `compileOnly` (JitPack — Pure Java 17 API-Only JAR, ~63 KB, 0 dependencies)**:
 ```groovy
 repositories { maven { url 'https://jitpack.io' } }
-dependencies { compileOnly 'com.github.ling-gwdgw2:Arcane-Light-Bridge-API:v1.1.0' }
+dependencies { compileOnly 'com.github.ling-gwdgw2:Arcane-Light-Bridge-API:v1.2.0' }
 ```
 
 ```java
@@ -95,7 +95,7 @@ Licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright 2026 A
 
 ## Known Limitations & Hardware Notes
 
-- **Supported Loaders**: NeoForge `1.21.1` (+ Iris `1.6+/1.8.x`) and Forge `1.20.1` (+ Oculus `1.8.x`) only. Client-side only; **OptiFine** and **Fabric** are not supported.
+- **Supported Loaders & Versions**: NeoForge `1.21.1` & `1.21.4` (+ Iris `1.6+/1.8.x`), Forge `1.20.1` (+ Oculus `1.8.x`), and Fabric `1.20.1` / `1.21.1` / `1.21.4` (+ Fabric API + Iris + optional ModMenu). Client-side only (Dedicated-Server safe); **OptiFine** is not supported. Minecraft `1.21.5+` (Blaze3D `GpuTexture`) is planned for a future release.
 - **API-Driven Lights Only**: Renders dynamic lights submitted through `ArcaneLightApi` (e.g., Zoltraak or third-party mods) and the built-in Test Probe—does not replace vanilla block/torch lighting.
 - **Voxel Shadow Volume (`±32` blocks, 1×1×1 solid blocks)**: 3D Voxel Shadows cover a `64×64×64` volume around the camera at full-block resolution (entities and partial blocks rely on Screen-Space Contact Shadows in Deferred packs like Bliss/Photon; Forward packs disable Contact Shadows). Stationary block edits refresh smoothly via 1/8 time-slicing.
 - **Point Volumetric Top-4 Cap**: Point light volumetric weights live in `Slot 246` (top `4` priority points); Capsule, Spot, and Area/Ring lights store their volumetric weights per-light without this 4-light cap.
@@ -107,7 +107,14 @@ Licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright 2026 A
 ## Building & Verification
 
 ```bash
+python tools/fetch_deps.py
 python build_multiloader.py --clean --target all --test
 ```
 
-Builds and verifies the **API-Only JAR** (`arcanelight_bridge-api-1.1.0.jar` + `-sources.jar`, Java 17), **NeoForge 1.21.1** (Java 21), and **Forge 1.20.1** (Java 17 SRG-remapped) JARs (`1.1.0`), including ASM bytecode link & dist-safety checks, Apache-2.0 legal metadata checks, EN/TH localization parity, 16-symbol GLSL OpenGL/Vulkan contract parity, and all Python + Pure-Java unit/integration tests.
+Builds and verifies all **7 release JARs (`1.2.0`)**:
+- **API-Only JAR** (`arcanelight_bridge-api-1.2.0.jar` + `-sources.jar`, Pure Java 17)
+- **NeoForge `1.21.1`** (Java 21) & **NeoForge `1.21.4`** (Java 21)
+- **Forge `1.20.1`** (Java 17 SRG-remapped)
+- **Fabric `1.20.1`** (Java 17 Intermediary), **Fabric `1.21.1`** (Java 21 Intermediary), & **Fabric `1.21.4`** (Java 21 Intermediary)
+
+Every runtime JAR is verified offline by `AlbBytecodeVerifier` (ASM 9.7.1 link + Dedicated-Server dist-safety checks against real Mojmap, SRG, and Intermediary runtime JARs), Apache-2.0 legal metadata checks, EN/TH localization parity, 16-symbol GLSL OpenGL/Vulkan contract parity, and all Python + Pure-Java unit/integration tests.

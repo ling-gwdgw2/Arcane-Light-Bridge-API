@@ -54,7 +54,7 @@ public final class ArcaneLightClientEvents {
         // Earliest render-thread texture registration before Iris loads startup shader packs
         ArcaneLightClientRuntime.initClient();
         event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener) rm ->
-                ArcaneLightClientRuntime.invalidatePackCache());
+                ArcaneLightClientRuntime.onResourceReload());
     }
 
     private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {

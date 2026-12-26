@@ -19,13 +19,21 @@ import java.util.Map;
 public final class PatchManifest {
 
     public static final String FILE_NAME = "alb_manifest.json";
-    public static final String CURRENT_BRIDGE_VERSION = "1.1.0";
+    public static final String CURRENT_BRIDGE_VERSION = "1.2.0";
     public static final String CURRENT_ABI_VERSION = LightBufferLayout.ABI_VERSION; // "2.0"
+    /**
+     * Monotonic recipe/GLSL patch revision within the current ABI version.
+     * Bumped whenever built-in GLSL includes or shader recipes fix rendering bugs so
+     * {@link AutoPatchCoordinator} automatically upgrades stale local patched packs.
+     * Rev 2: Dual-scale Capsule/Area volumetric cliff fix + Photon Rec.2020 color-space &amp; spidereyes guard.
+     */
+    public static final int CURRENT_PATCH_REVISION = 2;
     public static final String PROPERTIES_MARKER = "# ARCANE_LIGHT_BRIDGE_V1";
 
     public String bridgeVersion = CURRENT_BRIDGE_VERSION;
     /** GPU ABI version used when generating the shader pack ("1.1", "1.2", "1.3", or "2.0"). */
     public String abiVersion = CURRENT_ABI_VERSION;
+    public int patchRevision = CURRENT_PATCH_REVISION;
     public String packFamily = "unknown";
     public String sourcePackName = "";
     public String sourceSha256 = "";
@@ -73,6 +81,13 @@ public final class PatchManifest {
         return compareVersion(abiVersion, 2, 0) >= 0;
     }
 
+    /**
+     * Returns {@code true} if a locally patched pack should be auto-upgraded to the latest ABI/GLSL/recipe revision.
+     */
+    public boolean needsPatchUpgrade() {
+        return !isAbiV20OrNewer() || patchRevision < CURRENT_PATCH_REVISION;
+    }
+
     private static int compareVersion(String ver, int reqMajor, int reqMinor) {
         if (ver == null || ver.isBlank()) {
             return -1;
@@ -92,6 +107,7 @@ public final class PatchManifest {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("bridgeVersion", bridgeVersion);
         root.put("abiVersion", abiVersion != null ? abiVersion : CURRENT_ABI_VERSION);
+        root.put("patchRevision", patchRevision);
         root.put("packFamily", packFamily);
         root.put("sourcePackName", sourcePackName);
         root.put("sourceSha256", sourceSha256);
@@ -119,6 +135,7 @@ public final class PatchManifest {
         m.bridgeVersion = MiniJson.asString(root, "bridgeVersion", CURRENT_BRIDGE_VERSION);
         // Packs patched prior to ABI v1.2 omit "abiVersion"; treat them safely as legacy "1.1"
         m.abiVersion = MiniJson.asString(root, "abiVersion", "1.1");
+        m.patchRevision = MiniJson.asInt(root, "patchRevision", 0);
         m.packFamily = MiniJson.asString(root, "packFamily", "unknown");
         m.sourcePackName = MiniJson.asString(root, "sourcePackName", "");
         m.sourceSha256 = MiniJson.asString(root, "sourceSha256", "");

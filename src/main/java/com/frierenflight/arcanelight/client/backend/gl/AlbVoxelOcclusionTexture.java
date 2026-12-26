@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 package com.frierenflight.arcanelight.client.backend.gl;
 
-import com.mojang.blaze3d.platform.TextureUtil;
+import com.frierenflight.arcanelight.client.McClientCompat;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -62,20 +62,21 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
         return ByteBuffer.allocateDirect(TOTAL_BYTES).order(ByteOrder.nativeOrder());
     }
 
-    @Override
+    // Intentionally omits @Override: satisfies AbstractTexture#load on MC 1.20.1/1.21.1
+    // while compiling cleanly on MC 1.21.4 where load(ResourceManager) moved to ReloadableTexture.
     public void load(ResourceManager resourceManager) {
-        Runnable doLoad = () -> {
+        reloadTexture();
+    }
+
+    /** Re-allocates and uploads cached voxel occupancy data on the render thread (safe across MC 1.20.1..1.21.4 F3+T reloads). */
+    public void reloadTexture() {
+        McClientCompat.enqueueRenderCall(() -> {
             allocated = false;
             allocatedHeight = 0;
             allocatedTexId = -1;
             ByteBuffer src = lastDirectBuf;
             allocateAndUploadOnRenderThread(src != null ? src : emptyBuf, lastIncludeMacroRows);
-        };
-        if (RenderSystem.isOnRenderThread()) {
-            doLoad.run();
-        } else {
-            RenderSystem.recordRenderCall(doLoad::run);
-        }
+        });
     }
 
     /** Uploads the caller's reusable direct ByteBuffer via double-buffered PBO (ABI v1.3 256x130). */
@@ -126,11 +127,7 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
             allocateAndUploadOnRenderThread(this.emptyBuf, keepMacro);
             this.emptyBuf.clear();
         };
-        if (RenderSystem.isOnRenderThread()) {
-            doClear.run();
-        } else {
-            RenderSystem.recordRenderCall(doClear::run);
-        }
+        McClientCompat.enqueueRenderCall(doClear);
     }
 
     public boolean isAllocated() {
@@ -143,11 +140,7 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
         allocated = false;
         allocatedHeight = 0;
         allocatedTexId = -1;
-        if (RenderSystem.isOnRenderThread()) {
-            releaseOnRenderThread();
-        } else {
-            RenderSystem.recordRenderCall(this::releaseOnRenderThread);
-        }
+        McClientCompat.enqueueRenderCall(this::releaseOnRenderThread);
     }
 
     private void releaseOnRenderThread() {
@@ -294,26 +287,6 @@ public final class AlbVoxelOcclusionTexture extends AbstractTexture {
 
     @Override
     public void close() {
-        allocated = false;
-        allocatedHeight = 0;
-        allocatedTexId = -1;
-        Runnable cleanup = () -> {
-            allocated = false;
-            allocatedHeight = 0;
-            allocatedTexId = -1;
-            deletePbosOnRenderThread();
-            if (this.id != -1) {
-                try {
-                    TextureUtil.releaseTextureId(this.id);
-                } catch (Throwable ignored) {
-                }
-                this.id = -1;
-            }
-        };
-        if (RenderSystem.isOnRenderThread()) {
-            cleanup.run();
-        } else {
-            RenderSystem.recordRenderCall(cleanup::run);
-        }
+        releaseId();
     }
 }

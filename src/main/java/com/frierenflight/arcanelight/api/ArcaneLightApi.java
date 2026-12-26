@@ -18,7 +18,7 @@ import java.util.function.BiConsumer;
 public final class ArcaneLightApi {
 
     /** Semantic version of the public Java API artifact. */
-    public static final String API_VERSION = "1.1.0";
+    public static final String API_VERSION = "1.2.0";
     /** Active GPU ABI version supported by this API. */
     public static final String ABI_VERSION = LightBufferLayout.ABI_VERSION; // "2.0"
     /** Active GPU ABI major version number. */
@@ -52,7 +52,7 @@ public final class ArcaneLightApi {
 
     private ArcaneLightApi() {}
 
-    /** Returns the semantic version of the installed Arcane Light Bridge public API (e.g. {@code "1.1.0"}). */
+    /** Returns the semantic version of the installed Arcane Light Bridge public API (e.g. {@code "1.2.0"}). */
     public static String getApiVersion() {
         return API_VERSION;
     }

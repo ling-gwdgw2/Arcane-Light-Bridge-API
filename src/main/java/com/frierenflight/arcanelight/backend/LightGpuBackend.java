@@ -55,6 +55,9 @@ public interface LightGpuBackend {
         return false;
     }
 
+    /** Re-verifies / re-allocates GPU resources across Minecraft {@code F3+T} resource reloads (required on MC 1.21.4+). */
+    default void onResourceReload() {}
+
     /** Releases GPU resources on shutdown / disconnect. */
     void release();
 }

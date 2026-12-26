@@ -64,6 +64,11 @@ final class MiniJson {
         return (v instanceof Boolean b) ? b : fallback;
     }
 
+    static int asInt(Map<String, Object> map, String key, int fallback) {
+        Object v = map.get(key);
+        return (v instanceof Number n) ? n.intValue() : fallback;
+    }
+
     static List<String> asStringList(Map<String, Object> map, String key) {
         Object v = map.get(key);
         if (!(v instanceof List<?> raw)) {

@@ -30,4 +30,9 @@ public final class NeoForgePlatformHelper implements IPlatformHelper {
     public Path getGameDirectory() {
         return FMLPaths.GAMEDIR.get();
     }
+
+    @Override
+    public Path getConfigDirectory() {
+        return FMLPaths.CONFIGDIR.get();
+    }
 }

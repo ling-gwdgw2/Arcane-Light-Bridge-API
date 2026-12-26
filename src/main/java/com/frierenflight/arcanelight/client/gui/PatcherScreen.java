@@ -79,6 +79,7 @@ public final class PatcherScreen extends Screen {
         super.init();
         boolean triggerInitialScan = !scannedOnce;
         if (triggerInitialScan) {
+            ArcaneLightConfig.reloadIfModified();
             scannedOnce = true;
             scanningPacks = true;
         }
@@ -101,7 +102,9 @@ public final class PatcherScreen extends Screen {
     }
 
     private boolean isPatchBusy() {
-        return MANUAL_OP_IN_PROGRESS.get() || AnchorPatchEngine.isPatchInProgress();
+        return MANUAL_OP_IN_PROGRESS.get()
+                || AnchorPatchEngine.isPatchInProgress()
+                || ArcaneLightClientRuntime.isManualReloadPending();
     }
 
     private void markConfigDirty() {
@@ -337,10 +340,7 @@ public final class PatcherScreen extends Screen {
 
         Button reloadBtn = Button.builder(
                         Component.translatable("gui.arcanelight_bridge.button.reload"),
-                        b -> {
-                            ArcaneLightClientRuntime.invalidatePackCache();
-                            IrisOculusBridge.reloadShaderPack();
-                        })
+                        b -> ArcaneLightClientRuntime.requestManualReloadWithLoadingScreen(this))
                 .bounds(rowLeft + (btnW + gap) * 3, topBtnY, lastW, topBtnH)
                 .build();
         reloadBtn.active = !busy;
@@ -834,6 +834,12 @@ public final class PatcherScreen extends Screen {
         if (!feedbackLine.getString().isEmpty()) {
             String trimmedFb = ellipsize(feedbackLine.getString(), Math.max(120, this.width - 24));
             graphics.drawCenteredString(this.font, trimmedFb, this.width / 2, computeFeedbackY(footerY), feedbackColor);
+        } else if (activeTab == 0 && !isPatcherNavInline(footerY)) {
+            String tip = ellipsize(
+                    Component.translatable("gui.arcanelight_bridge.tip.direct_select").getString(),
+                    Math.max(120, this.width - 24)
+            );
+            graphics.drawCenteredString(this.font, tip, this.width / 2, computeFeedbackY(footerY), 0x88AACC);
         }
     }
 

@@ -6,16 +6,20 @@ import com.frierenflight.arcanelight.api.LightBufferLayout;
 import com.frierenflight.arcanelight.api.LightStagingBuffer;
 import com.frierenflight.arcanelight.backend.LightGpuBackend;
 import com.frierenflight.arcanelight.client.backend.gl.GlLightBackend;
+import com.frierenflight.arcanelight.client.gui.AlbShaderLoadingScreen;
+import com.frierenflight.arcanelight.client.gui.PatcherScreen;
 import com.frierenflight.arcanelight.compat.ActivePackDetector;
 import com.frierenflight.arcanelight.compat.BridgeSelfCheck;
 import com.frierenflight.arcanelight.compat.IrisOculusBridge;
 import com.frierenflight.arcanelight.compat.ZoltraakLightAdapter;
 import com.frierenflight.arcanelight.config.ArcaneLightConfig;
+import com.frierenflight.arcanelight.patcher.AnchorPatchEngine;
 import com.frierenflight.arcanelight.patcher.AutoPatchCoordinator;
 import com.frierenflight.arcanelight.patcher.PatchManifest;
 import com.frierenflight.arcanelight.platform.Services;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
@@ -42,6 +46,10 @@ public final class ArcaneLightClientRuntime {
 
     private static ActivePackDetector packDetector;
     private static AutoPatchCoordinator autoPatchCoordinator;
+    private static AlbShaderLoadingScreen activeLoadingScreen = null;
+    private static boolean manualReloadPending = false;
+    private static int manualReloadMinTicks = 0;
+    private static int manualReloadMaxTicks = 0;
     private static boolean initialized = false;
     private static boolean lastUploadedEmpty = false;
     private static boolean warnedLegacyManifest = false;
@@ -83,6 +91,7 @@ public final class ArcaneLightClientRuntime {
             return;
         }
         initialized = true;
+        ArcaneLightConfig.load();
 
         Path shaderpacksDir = getShaderpacksDirectory();
         packDetector = new ActivePackDetector(shaderpacksDir);
@@ -112,14 +121,39 @@ public final class ArcaneLightClientRuntime {
             public void onAutoPatchStarted(String sourcePackName, String packFamily, boolean isUpgrade) {
                 System.out.println("[ArcaneLightBridge] Auto-" + (isUpgrade ? "upgrading" : "patching")
                         + " '" + sourcePackName + "' (family=" + packFamily + ") to ABI " + LightBufferLayout.ABI_VERSION + "...");
-                String key = isUpgrade
-                        ? "gui.arcanelight_bridge.auto.upgrading"
-                        : "gui.arcanelight_bridge.auto.patching";
-                sendPlayerNotice(Component.translatable(key, sourcePackName), true);
+                boolean overlayShown = showOrUpdateLoadingScreen(
+                        AlbShaderLoadingScreen.Stage.PATCHING, sourcePackName, isUpgrade
+                );
+                if (!overlayShown) {
+                    String key = isUpgrade
+                            ? "gui.arcanelight_bridge.auto.upgrading"
+                            : "gui.arcanelight_bridge.auto.patching";
+                    sendPlayerNotice(Component.translatable(key, sourcePackName), true);
+                }
+            }
+
+            @Override
+            public void onPrepareShaderReload(String targetPackName, String packFamily, boolean isUpgrade, boolean freshPatch) {
+                showOrUpdateLoadingScreen(AlbShaderLoadingScreen.Stage.COMPILING, targetPackName, isUpgrade);
+            }
+
+            @Override
+            public boolean isReloadOverlayRendered() {
+                Minecraft mc = Minecraft.getInstance();
+                if (activeLoadingScreen == null || mc == null || mc.screen != activeLoadingScreen) {
+                    return true;
+                }
+                return activeLoadingScreen.hasRenderedCurrentStage(2);
+            }
+
+            @Override
+            public void onShaderReloadFinished(boolean succeeded) {
+                dismissLoadingScreen();
             }
 
             @Override
             public void onAutoPatchFailed(String sourcePackName, String reason) {
+                dismissLoadingScreen();
                 System.err.println("[ArcaneLightBridge] Auto-patch failed for '" + sourcePackName + "': " + reason);
                 sendPlayerNotice(Component.translatable("gui.arcanelight_bridge.auto.failed", sourcePackName, reason), false);
             }
@@ -444,6 +478,108 @@ public final class ArcaneLightClientRuntime {
         }
     }
 
+    public static boolean isManualReloadPending() {
+        return manualReloadPending;
+    }
+
+    /**
+     * Shows {@link AlbShaderLoadingScreen} for at least 2 rendered frames before invoking
+     * synchronous {@link IrisOculusBridge#reloadShaderPack()}, then returns to {@code returnScreen}.
+     */
+    public static void requestManualReloadWithLoadingScreen(Screen returnScreen) {
+        if (manualReloadPending || AnchorPatchEngine.isPatchInProgress()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            invalidatePackCache();
+            IrisOculusBridge.reloadShaderPack();
+            return;
+        }
+        String packName = "";
+        if (IrisOculusBridge.isShaderPackInUse()) {
+            packName = IrisOculusBridge.getActiveShaderPackName();
+        } else if (IrisOculusBridge.areShadersEnabledInConfig()) {
+            packName = IrisOculusBridge.getConfiguredShaderPackName();
+        }
+        AlbShaderLoadingScreen screen = new AlbShaderLoadingScreen(
+                returnScreen,
+                AlbShaderLoadingScreen.Stage.COMPILING,
+                packName,
+                false
+        );
+        activeLoadingScreen = screen;
+        manualReloadPending = true;
+        manualReloadMinTicks = 2;
+        manualReloadMaxTicks = 12;
+        mc.setScreen(screen);
+    }
+
+    private static boolean showOrUpdateLoadingScreen(
+            AlbShaderLoadingScreen.Stage stage,
+            String packName,
+            boolean isUpgrade
+    ) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return false;
+        }
+        if (activeLoadingScreen != null && mc.screen == activeLoadingScreen) {
+            activeLoadingScreen.updateStage(stage, packName, isUpgrade);
+            return true;
+        }
+        Screen current = mc.screen;
+        if (current != null && !(current instanceof TitleScreen) && !(current instanceof AlbShaderLoadingScreen)) {
+            return false;
+        }
+        AlbShaderLoadingScreen screen = new AlbShaderLoadingScreen(current, stage, packName, isUpgrade);
+        activeLoadingScreen = screen;
+        mc.setScreen(screen);
+        return true;
+    }
+
+    private static void dismissLoadingScreen() {
+        AlbShaderLoadingScreen screen = activeLoadingScreen;
+        activeLoadingScreen = null;
+        if (screen != null) {
+            screen.dismissSafely();
+        }
+    }
+
+    private static void tickManualReload(Minecraft mc) {
+        if (!manualReloadPending) {
+            return;
+        }
+        if (mc == null || activeLoadingScreen == null || mc.screen != activeLoadingScreen) {
+            manualReloadPending = false;
+            manualReloadMinTicks = 0;
+            manualReloadMaxTicks = 0;
+            activeLoadingScreen = null;
+            return;
+        }
+        if (manualReloadMinTicks > 0) {
+            manualReloadMinTicks--;
+        }
+        if (manualReloadMaxTicks > 0) {
+            manualReloadMaxTicks--;
+        }
+        boolean ready = (manualReloadMinTicks <= 0 && activeLoadingScreen.hasRenderedCurrentStage(2))
+                || manualReloadMaxTicks <= 0;
+        if (!ready) {
+            return;
+        }
+        manualReloadPending = false;
+        manualReloadMinTicks = 0;
+        manualReloadMaxTicks = 0;
+        try {
+            BACKEND.registerEarly();
+            invalidatePackCache();
+            IrisOculusBridge.reloadShaderPack();
+        } finally {
+            dismissLoadingScreen();
+        }
+    }
+
     private static Component formatSelfCheckBanner(BridgeSelfCheck.Report r) {
         String ok = "✓";
         String warn = "✗";
@@ -657,12 +793,24 @@ public final class ArcaneLightClientRuntime {
         IrisOculusBridge.onClientTick();
 
         Minecraft mc = Minecraft.getInstance();
+        boolean showingLoadingOverlay = (mc != null && activeLoadingScreen != null && mc.screen == activeLoadingScreen);
+        if (activeLoadingScreen != null && !showingLoadingOverlay) {
+            activeLoadingScreen = null;
+        }
+
+        if (manualReloadPending) {
+            tickManualReload(mc);
+            return;
+        }
+
         boolean inWorld = mc != null && mc.level != null && mc.player != null;
-        boolean screenOpen = mc != null && mc.screen != null;
+        boolean screenOpen = mc != null && mc.screen != null && !showingLoadingOverlay;
+        boolean allowBackgroundPrePatch = !(mc != null && mc.screen instanceof PatcherScreen);
         boolean onTitleScreen = mc != null
                 && mc.level == null
                 && mc.getOverlay() == null
-                && mc.screen instanceof TitleScreen;
+                && (mc.screen instanceof TitleScreen
+                        || (showingLoadingOverlay && activeLoadingScreen.getReturnScreen() instanceof TitleScreen));
 
         // L-2: Notify AutoPatchCoordinator only on true world/server disconnect (NOT Nether/End dimension switches)
         boolean disconnected = (mc == null) || (mc.level == null && mc.getConnection() == null);
@@ -671,6 +819,7 @@ public final class ArcaneLightClientRuntime {
             wasConnectedToWorld = false;
             lastSelfCheck = BridgeSelfCheck.Report.INACTIVE;
             selfCheckDirty = true;
+            dismissLoadingScreen();
             if (autoPatchCoordinator != null) {
                 autoPatchCoordinator.onLevelUnload();
             }
@@ -718,6 +867,7 @@ public final class ArcaneLightClientRuntime {
                     inWorld,
                     onTitleScreen,
                     screenOpen,
+                    allowBackgroundPrePatch,
                     autoEnabled,
                     shadersInUse,
                     shadersEnabledInConfig,
@@ -733,6 +883,10 @@ public final class ArcaneLightClientRuntime {
     }
 
     public static void onLevelUnload() {
+        manualReloadPending = false;
+        manualReloadMinTicks = 0;
+        manualReloadMaxTicks = 0;
+        dismissLoadingScreen();
         lastUploadedEmpty = false;
         warnedLegacyManifest = false;
         lastUploadedVoxelAbi13 = null;
@@ -757,6 +911,12 @@ public final class ArcaneLightClientRuntime {
             // defer AutoPatchCoordinator.onLevelUnload() until onClientTick confirms full disconnect.
             pendingDisconnectNotify = true;
         }
+    }
+
+    public static void onResourceReload() {
+        initClient();
+        BACKEND.onResourceReload();
+        invalidatePackCache();
     }
 
     public static void invalidatePackCache() {

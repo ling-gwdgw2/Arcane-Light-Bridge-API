@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 build/
+target/
 *.jar
 .idea/
 .vscode/
@@ -10,4 +11,5 @@ scratch/
 *.log
 libs/
 libs_forge/
+deps_cache/
 tools/remapper/

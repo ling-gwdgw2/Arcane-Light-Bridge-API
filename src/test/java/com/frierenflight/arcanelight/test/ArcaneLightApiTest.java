@@ -1335,7 +1335,7 @@ public final class ArcaneLightApiTest {
 
     @UnitTest
     public void testApiIntrospectionAndOncePerProviderFaultDiagnostics() {
-        assertEquals("1.1.0", ArcaneLightApi.getApiVersion(), "API version == 1.1.0");
+        assertEquals("1.2.0", ArcaneLightApi.getApiVersion(), "API version == 1.2.0");
         assertEquals("2.0", ArcaneLightApi.getAbiVersion(), "ABI version == 2.0");
         assertTrue(ArcaneLightApi.isAbiV20Supported(), "ABI v2.0 supported");
         assertTrue(ArcaneLightApi.supportsSpotAndAreaLights(), "Spot & Area lights supported");

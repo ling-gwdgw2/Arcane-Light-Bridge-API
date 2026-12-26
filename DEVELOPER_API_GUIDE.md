@@ -1,6 +1,6 @@
 # Arcane Light Bridge — Developer Integration Guide
 
-This guide explains how **third-party Minecraft mod developers** (NeoForge `1.21.1` and Forge `1.20.1`) and **shader pack authors** can integrate cleanly with **Arcane Light Bridge** (`arcanelight_bridge` `1.1.0`, GPU **ABI v2.0**) to emit real-time Linear HDR **Point Lights**, **3D Capsule / Beam Lights**, **Directional Spot Lights**, and **Planar Area / Ring / Disc / Rect Lights** (magic circles, runes, portals, panels) with real **3D Soft Voxel Shadows**, **`6×6` World-XZ Accelerated Water & Glass Mirror Reflections**, and **Volumetric Fog**—while keeping their mod **100% optional and Dedicated-Server safe**.
+This guide explains how **third-party Minecraft mod developers** (NeoForge `1.21.1` / `1.21.4`, Forge `1.20.1`, Fabric `1.20.1` / `1.21.1` / `1.21.4`, and Multi-Loader `common` modules) and **shader pack authors** can integrate cleanly with **Arcane Light Bridge** (`arcanelight_bridge` `1.2.0`, GPU **ABI v2.0**) to emit real-time Linear HDR **Point Lights**, **3D Capsule / Beam Lights**, **Directional Spot Lights**, and **Planar Area / Ring / Disc / Rect Lights** (magic circles, runes, portals, panels) with real **3D Soft Voxel Shadows**, **`6×6` World-XZ Accelerated Water & Glass Mirror Reflections**, and **Volumetric Fog**—while keeping their mod **100% optional and Dedicated-Server safe**.
 
 ---
 
@@ -10,13 +10,13 @@ This guide explains how **third-party Minecraft mod developers** (NeoForge `1.21
 
 Never declare `arcanelight_bridge` as a mandatory dependency unless your mod strictly requires it. Your mod should run identically for Vanilla / low-end users when `arcanelight_bridge` is not installed.
 
-**NeoForge 1.21.1 (`META-INF/neoforge.mods.toml`)**:
+**NeoForge 1.21.1 / 1.21.4 (`META-INF/neoforge.mods.toml`)**:
 ```toml
 [[dependencies.your_mod_id]]
 modId = "arcanelight_bridge"
 type = "optional"
 versionRange = "[1.1.0,)"
-ordering = "AFTER"
+ordering = "NONE"
 side = "CLIENT"
 ```
 
@@ -26,31 +26,40 @@ side = "CLIENT"
 modId = "arcanelight_bridge"
 mandatory = false
 versionRange = "[1.1.0,)"
-ordering = "AFTER"
+ordering = "NONE"
 side = "CLIENT"
 ```
 
-> **Note**: `versionRange = "[1.0.0,)"` is valid only for v1.0 Point/Capsule-only callers; mods using v1.1.0 / ABI v2.0 APIs (`LightBuilders`, `LightColor`, `LightPriority`, Spot/Area/Ring/Disc/Rect lights, or version introspection) must require `"[1.1.0,)"`.
+> **Important (`ordering = "NONE"`)**: `ArcaneLightApi.registerProvider(...)` is 100% initialization-order independent. Always use `ordering = "NONE"` on optional dependencies so two soft-dependent mods can never trigger a NeoForge `ModSorter` `CyclePresentException` if both declare mutual `ordering = "AFTER"`.
+
+**Fabric (`fabric.mod.json`)**:
+```json
+"suggests": {
+  "arcanelight_bridge": ">=1.1.0"
+}
+```
+
+> **Note**: `versionRange = "[1.0.0,)"` is valid only for v1.0 Point/Capsule-only callers; mods using v1.1.0+ / ABI v2.0 APIs (`LightBuilders`, `LightColor`, `LightPriority`, Spot/Area/Ring/Disc/Rect lights, or version introspection) must require `"[1.1.0,)"` (compatible with both `1.1.0` and `1.2.0+`).
 
 **Compile-Time Dependency (Apache-2.0, API-Only JAR)**:
 
-1. **Gradle via JitPack (Recommended — 2 lines, zero manual JARs, works on NeoForge/Forge/CI)**:
+1. **Gradle via JitPack (Recommended — 2 lines, zero manual JARs, works on NeoForge/Forge/Fabric/Common/CI)**:
    ```groovy
    repositories {
        maven { url 'https://jitpack.io' }
    }
    dependencies {
-       compileOnly 'com.github.ling-gwdgw2:Arcane-Light-Bridge-API:v1.1.0'
+       compileOnly 'com.github.ling-gwdgw2:Arcane-Light-Bridge-API:v1.2.0'
    }
    ```
-2. **Or local API-only JAR**: add `arcanelight_bridge-api-1.1.0.jar` (built via `python build_multiloader.py --target api`) as `compileOnly`.
+2. **Or local API-only JAR**: add `arcanelight_bridge-api-1.2.0.jar` (built via `python build_multiloader.py --target api`) as `compileOnly`.
 - Licensed under **Apache License 2.0** (free for MIT/LGPL/GPL/Apache/commercial mods; retain `LICENSE`/`NOTICE.txt` attribution).
 - Contains strictly `com.frierenflight.arcanelight.api.*` (Java 17 bytecode, ~63 KB, **zero** Minecraft, NeoForge, Forge, Fabric, OpenGL, or Vulkan imports).
 - All ABI v2.0 & DX additions (`LightBuilders`, `LightColor`, `LightPriority`, `addSpot`, `addArea`, `addRing`, `addDisc`, `addRect`, and simple sRGB overloads) are `default` methods or additive pure-Java classes, preserving 100% compatibility with mods compiled against `1.0.0`.
 
 **Runtime Capability Introspection**:
 ```java
-String apiVer = ArcaneLightApi.getApiVersion();          // "1.1.0"
+String apiVer = ArcaneLightApi.getApiVersion();          // "1.2.0"
 String abiVer = ArcaneLightApi.getAbiVersion();          // "2.0"
 boolean hasV2 = ArcaneLightApi.isAbiV20Supported();      // true (API/mod supports Spot + Area/Ring/Disc/Rect + 6x6 XZ Grid)
 boolean packV2 = ArcaneLightApi.isActivePackAbiV20();    // true when active shader pack is running ABI v2.0+ (64x8)
@@ -118,9 +127,8 @@ public static boolean isExternalTerrainLightActive() {
 package com.example.yourmod.client.compat;
 
 import com.frierenflight.arcanelight.api.ArcaneLightApi;
-import com.frierenflight.arcanelight.api.CapsuleLightDesc;
 import com.frierenflight.arcanelight.api.LightCollectorSink;
-import com.frierenflight.arcanelight.api.PointLightDesc;
+import com.frierenflight.arcanelight.api.LightPriority;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -162,9 +170,10 @@ public final class YourModArcaneLightCompat {
                 // Convert SDR-authored tint to hue-preserving Linear HDR (gamma 2.2)
                 float peak = linearizeHuePreserving(1.0f, 0.52f, 0.14f, SCRATCH_LIN_RGB);
                 float intensity = 2.4f * fade * peak;
-                double priority = (intensity * 1.8) / Math.max(4.0, dist);
+                // Use standardized LightPriority tiers (LightBufferLayout applies distance fairness automatically!)
+                double priority = LightPriority.SPELL;
 
-                // Zero-GC primitive overload (ABI v1.2 — zero per-frame record allocation; legacy new PointLightDesc(...) also supported)
+                // Zero-GC primitive overload (ABI v1.2+ — zero per-frame record allocation; fluent sink.point()...emit() also available)
                 sink.addPoint(
                         pos.x, pos.y + 0.5, pos.z,
                         22.0f,                                        // maxRadius (blocks)
@@ -173,7 +182,7 @@ public final class YourModArcaneLightCompat {
                         0.85f,                                        // softRadius (sphere radius)
                         true,                                         // castShadow
                         0.80f * fade,                                 // volumetricWeight
-                        priority                                      // priorityScore (higher wins)
+                        priority                                      // LightPriority tier (higher wins; distance-weighted by packer)
                 );
             } else if (e instanceof YourLaserBeamEntity beam && !beam.isRemoved()) {
                 Vec3 start = beam.getStartPos(partialTick);
@@ -195,7 +204,7 @@ public final class YourModArcaneLightCompat {
                         false,                                        // voidDarkCore (true = dark hollow center)
                         true,                                         // castShadow
                         0.90f * fade,                                 // volumetricWeight
-                        (intensity * 2.2) / Math.max(4.0, dist)       // priorityScore
+                        LightPriority.BEAM                            // LightPriority tier (BEAM = 220)
                 );
             }
         }
@@ -345,7 +354,7 @@ Simple Zero-GC sRGB overloads also exist on `LightCollectorSink` (`addPoint(x, y
 3. **Respect `castShadow` & `priorityScore` Budgets (3-Tier Shadow Policy)**:
    - Set `castShadow = true` for major lights (bosses, primary beams, large explosions, sky pillars) and `castShadow = false` for minor spam projectiles (rapid barrage bolts, small sparks).
    - Under ABI v2.0, Tier-1 primary shadow casters receive full 48-step `64×64×64` 2-level 4×4×4 Macro-Skip Voxel DDA + adaptive soft penumbra + 5m temporally-stable Contact Shadows, Tier-2 nearby secondary lights (`< 28m`, top `8` points / `4` capsules / `4` spots / `4` areas) receive 38-step Voxel DDA with smooth far fade, and Tier-3 distant/fill lights cost 0 DDA steps.
-   - Typical `priorityScore` heuristic: `(intensity * importanceWeight) / Math.max(4.0, distToCamera)`.
+   - **Always use `LightPriority` tiers** (`AMBIENT = 10`, `TORCH = 25`, `EFFECT = 60`, `SPELL = 120`, `BEAM = 220`, `HERO = 400`, optionally scaled `0.5×–1.5×` by spell strength). Do **not** divide `priorityScore` by `distToCamera` yourself — `LightBufferLayout.computeFairPriority(...)` already applies smooth camera-distance attenuation beyond `max(radius, 24)` blocks and soft-caps values above `1000` so multi-mod scenes stay balanced.
 4. **Pre-Sync Non-Entity Lights Before `AFTER_SKY`**:
    - Both Bliss v2 and Complementary r5 upload at `RenderLevelStageEvent.Stage.AFTER_SKY` (before `gbuffers_terrain`, `gbuffers_water`, and `BlockEntityRenderer` run).
    - If your mod emits lights from a `BlockEntity` or client-side casting preview, update their active tracking registry in `clientTick()` (guarded by `!mc.isPaused()` and holding `WeakReference`s) rather than waiting for `BlockEntityRenderer.render()`—this eliminates both 1-frame delay and frustum-cull flickering when the player looks away from the block!

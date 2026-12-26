@@ -53,7 +53,7 @@ public final class ForgeClientEvents {
         // Earliest texture registration before Oculus initializes startup shader packs
         ArcaneLightClientRuntime.initClient();
         event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener) rm ->
-                ArcaneLightClientRuntime.invalidatePackCache());
+                ArcaneLightClientRuntime.onResourceReload());
     }
 
     private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {

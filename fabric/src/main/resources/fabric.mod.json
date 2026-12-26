@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "arcanelight_bridge",
+  "version": "${mod_version}",
+  "name": "Arcane Light Bridge",
+  "description": "Graphics-API-agnostic dynamic Point, Capsule, Spot & Planar Area/Ring/Disc/Rect light bridge (ABI v2.0), real-time 3D soft voxel shadows, 6x6 World-XZ accelerated water/glass reflections, volumetric fog, and zero-setup local shader pack patcher (Iris compatible).",
+  "authors": [
+    "Aling7788565"
+  ],
+  "contact": {
+    "homepage": "https://github.com/ling-gwdgw2/Arcane-Light-Bridge-API",
+    "sources": "https://github.com/ling-gwdgw2/Arcane-Light-Bridge-API",
+    "issues": "https://github.com/ling-gwdgw2/Arcane-Light-Bridge-API/issues"
+  },
+  "license": "Apache-2.0",
+  "icon": "logo.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.frierenflight.arcanelight.fabric.ArcaneLightBridgeFabricMod"
+    ],
+    "modmenu": [
+      "com.frierenflight.arcanelight.fabric.compat.AlbModMenuIntegration"
+    ]
+  },
+  "depends": {
+    "fabricloader": "${fabricloader_range}",
+    "fabric-api": "*",
+    "minecraft": "${mc_range}",
+    "java": ">=${java_major}"
+  },
+  "suggests": {
+    "iris": "*",
+    "modmenu": "*",
+    "zoltraak_cinematic": ">=2.0.3"
+  }
+}

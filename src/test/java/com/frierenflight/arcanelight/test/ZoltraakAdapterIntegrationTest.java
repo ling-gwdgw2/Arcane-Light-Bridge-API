@@ -2,16 +2,20 @@
 package com.frierenflight.arcanelight.test;
 
 import com.frierenflight.arcanelight.api.ArcaneLightApi;
+import com.frierenflight.arcanelight.api.AreaLightDesc;
 import com.frierenflight.arcanelight.api.CapsuleLightDesc;
 import com.frierenflight.arcanelight.api.LightBufferLayout;
 import com.frierenflight.arcanelight.api.LightCollectorSink;
 import com.frierenflight.arcanelight.api.LightStagingBuffer;
 import com.frierenflight.arcanelight.api.PointLightDesc;
+import com.frierenflight.arcanelight.api.SpotLightDesc;
 import com.frierenflight.arcanelight.compat.ZoltraakLightAdapter;
+import com.frierenflight.zoltraakcinematic.api.light.ZoltraakAreaLight;
 import com.frierenflight.zoltraakcinematic.api.light.ZoltraakCapsuleLight;
 import com.frierenflight.zoltraakcinematic.api.light.ZoltraakLightBridge;
 import com.frierenflight.zoltraakcinematic.api.light.ZoltraakLightSnapshot;
 import com.frierenflight.zoltraakcinematic.api.light.ZoltraakPointLight;
+import com.frierenflight.zoltraakcinematic.api.light.ZoltraakSpotLight;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -135,5 +139,91 @@ public final class ZoltraakAdapterIntegrationTest {
         assertFalse(albPkg.equals(zolPkg), "ArcaneLightApi and ZoltraakLightBridge must not share a package");
         assertTrue(albPkg.startsWith("com.frierenflight.arcanelight."), "Arcane Light Bridge root package");
         assertTrue(zolPkg.startsWith("com.frierenflight.zoltraakcinematic."), "Zoltraak root package");
+    }
+
+    @UnitTest
+    public void testAdapterAbiV20ForwardingV1FallbackAndDirectDeduplication() {
+        double camX = 100.0, camY = 70.0, camZ = -50.0;
+        ZoltraakSpotLight chargeCone = new ZoltraakSpotLight(
+                camX, camY, camZ - 3.0, 0, 0, -1, 24f, 14f, 32f,
+                0.06f, 0.43f, 1.0f, 1.6f, 0.7f, 1.4f, true, 0.65f, ZoltraakLightBridge.PRIORITY_SPELL
+        );
+        ZoltraakAreaLight magicRing = ZoltraakAreaLight.ring(
+                camX, camY, camZ - 3.0, 0, 0, -1, 2.2f, 1.2f, true, 16f,
+                0.06f, 0.43f, 1.0f, 1.9f, false, 0.45f, ZoltraakLightBridge.PRIORITY_SPELL
+        );
+        ZoltraakAreaLight hexShield = ZoltraakAreaLight.disc(
+                camX + 2.0, camY, camZ - 2.0, 0, 0, -1, 2.8f, true, 12.5f,
+                0.03f, 0.51f, 1.0f, 1.5f, false, 0.55f, 115.0
+        );
+
+        AtomicBoolean packIsV20 = new AtomicBoolean(true);
+        try {
+            ArcaneLightApi.bindStatusSource(new ArcaneLightApi.StatusSource() {
+                @Override public boolean isTerrainLightingActive() { return true; }
+                @Override public boolean isVolumetricScatterActive() { return true; }
+                @Override public LightBufferLayout.UploadStage getActiveUploadStage() {
+                    return LightBufferLayout.UploadStage.AFTER_SKY;
+                }
+                @Override public boolean isAbiV20Active() { return packIsV20.get(); }
+            });
+            ZoltraakLightBridge.setDirectBridgeConnected(false);
+            ZoltraakLightBridge.registerCollector((cx, cy, cz, pt) ->
+                    new ZoltraakLightSnapshot(List.of(), List.of(), List.of(chargeCone), List.of(magicRing, hexShield))
+            );
+            ZoltraakLightAdapter.attach(() -> true, () -> true);
+
+            // 1. Active ABI v2.0 shader pack -> forwards 1 Spot + 2 Areas (Ring + Disc) directly into LightStagingBuffer
+            List<SpotLightDesc> capturedSpots = new ArrayList<>();
+            List<AreaLightDesc> capturedAreas = new ArrayList<>();
+            ArcaneLightApi.collectAll(camX, camY, camZ, 0.5f, new LightCollectorSink() {
+                @Override public void addPoint(PointLightDesc light) {}
+                @Override public void addCapsule(CapsuleLightDesc light) {}
+                @Override public void addSpot(SpotLightDesc light) { capturedSpots.add(light); }
+                @Override public void addArea(AreaLightDesc light) { capturedAreas.add(light); }
+            });
+            assertEquals(1, capturedSpots.size(), "ABI v2.0 forwarded 1 charge Spot light");
+            assertEquals(2, capturedAreas.size(), "ABI v2.0 forwarded Ring + Disc Area lights");
+            assertEquals(AreaLightDesc.Shape.RING, capturedAreas.get(0).shape(), "First area is RING");
+            assertEquals(AreaLightDesc.Shape.DISC, capturedAreas.get(1).shape(), "Second area is DISC");
+
+            LightStagingBuffer stagingV2 = new LightStagingBuffer();
+            ArcaneLightApi.collectAll(camX, camY, camZ, 0.5f, stagingV2);
+            assertEquals(0, stagingV2.pointCount(), "ABI v2.0 keeps Area lights native (0 fallback points)");
+            assertEquals(1, stagingV2.spotCount(), "Zero-GC staging received 1 Spot");
+            assertEquals(2, stagingV2.areaCount(), "Zero-GC staging received 2 Areas");
+
+            ByteBuffer buf = LightBufferLayout.allocateReusableDirectBuffer();
+            LightBufferLayout.FramePackContext ctx = new LightBufferLayout.FramePackContext();
+            ctx.resetForFrame(camX, camY, camZ, 1, LightBufferLayout.VOXEL_MODE_OFF, 0, 0, 0, false, 0, 0, null, null);
+            ctx.abiV20Enabled = true;
+            LightBufferLayout.PackResult res = LightBufferLayout.packSoA(
+                    buf.asFloatBuffer(), stagingV2, LightBufferLayout.PackConfig.DEFAULT, ctx);
+            assertEquals(1, res.packedSpotCount(), "1 Spot packed into 64x8 ABI v2.0 buffer");
+            assertEquals(2, res.packedAreaCount(), "2 Areas packed into 64x8 ABI v2.0 buffer");
+
+            // 2. Legacy ABI v1.x shader pack -> automatically downgrades 2 Area lights -> 2 Point lights, skips Spot
+            packIsV20.set(false);
+            LightStagingBuffer stagingV1 = new LightStagingBuffer();
+            ArcaneLightApi.collectAll(camX, camY, camZ, 0.5f, stagingV1);
+            assertEquals(2, stagingV1.pointCount(), "ABI v1.x auto-downgraded Ring + Disc to 2 Point lights");
+            assertEquals(0, stagingV1.spotCount(), "ABI v1.x cleanly skipped Spot light");
+            assertEquals(0, stagingV1.areaCount(), "ABI v1.x emitted 0 Area lights");
+
+            // 3. Direct Zero-GC bridge connected -> ZoltraakLightAdapter yields cleanly (0 duplicate emissions!)
+            packIsV20.set(true);
+            ZoltraakLightBridge.setDirectBridgeConnected(true);
+            LightStagingBuffer stagingDedup = new LightStagingBuffer();
+            ArcaneLightApi.collectAll(camX, camY, camZ, 0.5f, stagingDedup);
+            assertEquals(0, stagingDedup.pointCount(), "Dedup yields 0 points");
+            assertEquals(0, stagingDedup.capsuleCount(), "Dedup yields 0 capsules");
+            assertEquals(0, stagingDedup.spotCount(), "Dedup yields 0 spots");
+            assertEquals(0, stagingDedup.areaCount(), "Dedup yields 0 areas");
+        } finally {
+            ZoltraakLightBridge.setDirectBridgeConnected(false);
+            ZoltraakLightAdapter.detach();
+            ZoltraakLightBridge.registerCollector(null);
+            ArcaneLightApi.bindStatusSource(null);
+        }
     }
 }

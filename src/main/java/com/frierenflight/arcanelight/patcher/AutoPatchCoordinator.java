@@ -23,6 +23,7 @@ public final class AutoPatchCoordinator {
         IDLE,
         SETTLING,
         PATCHING_ASYNC,
+        PREPARING_RELOAD,
         VERIFYING_RELOAD
     }
 
@@ -31,6 +32,9 @@ public final class AutoPatchCoordinator {
         boolean reloadShaderPack();
         void invalidatePackCache();
         default void onAutoPatchStarted(String sourcePackName, String packFamily, boolean isUpgrade) {}
+        default void onPrepareShaderReload(String targetPackName, String packFamily, boolean isUpgrade, boolean freshPatch) {}
+        default boolean isReloadOverlayRendered() { return true; }
+        default void onShaderReloadFinished(boolean succeeded) {}
         default void onAutoPatchFailed(String sourcePackName, String reason) {}
         default void onAutoRollback(String restoredPackName, String failedPatchedName) {}
         default void onPackReadyForSelfCheck(String activePackName, PatchManifest manifest, boolean freshAutoPatched) {}
@@ -38,17 +42,23 @@ public final class AutoPatchCoordinator {
 
     public static final int DEFAULT_SETTLE_TICKS = 15;
     public static final int DEFAULT_VERIFY_TICKS = 25;
+    public static final int DEFAULT_RELOAD_YIELD_TICKS = 2;
+    public static final int FAST_SETTLE_TICKS = 3;
+    private static final int MAX_RELOAD_PREP_WAIT_TICKS = 20;
 
     private final Path shaderpacksDir;
     private final Callbacks callbacks;
     private final Executor executor;
     private final int settleDelayTicks;
     private final int verifyDelayTicks;
+    private final int reloadYieldTicks;
 
     private final Set<String> userOptedOutPacks = new HashSet<>();
     private final Set<String> failedSessionPacks = new HashSet<>();
     private final Set<String> unsupportedSessionPacks = new HashSet<>();
     private final Set<String> announcedReadyKeys = new HashSet<>();
+    private final Set<String> prePatchedPacks = new HashSet<>();
+    private final Set<String> freshlyPrePatchedPacks = new HashSet<>();
 
     private State state = State.IDLE;
     private String lastObservedPack = null;
@@ -77,6 +87,20 @@ public final class AutoPatchCoordinator {
             String errorMessage
     ) {}
 
+    private enum PrePatchOutcome {
+        FRESHLY_PATCHED,
+        ALREADY_CACHED,
+        UNSUPPORTED,
+        SKIPPED,
+        FAILED
+    }
+
+    private record PrePatchResult(
+            PrePatchOutcome outcome,
+            String sourcePackName,
+            String targetPackName
+    ) {}
+
     // Async patch context
     private CompletableFuture<AsyncTaskResult> pendingPatchFuture = null;
     private String pendingSourceName = null;
@@ -86,6 +110,21 @@ public final class AutoPatchCoordinator {
     private AsyncJobMode pendingJobMode = null;
     private volatile String pendingStartedFamily = null;
     private boolean pendingStartedNotified = false;
+
+    // Pre-reload frame-yield context (guarantees loading overlay renders >= 2 frames before synchronous Iris.reload())
+    private String prepSourceName = null;
+    private String prepTargetName = null;
+    private String prepExpectedCurrentPack = null;
+    private boolean prepIsUpgrade = false;
+    private boolean prepWasFreshPatch = false;
+    private AsyncJobMode prepJobMode = null;
+    private int prepCountdown = 0;
+    private int prepMaxWait = 0;
+
+    // Proactive background pre-patch context (disk-only while menus are open)
+    private CompletableFuture<PrePatchResult> prePatchFuture = null;
+    private String prePatchSourceName = null;
+    private String lastPrePatchCheckedPack = null;
 
     // Post-reload verification context
     private String verifyExpectedPack = null;
@@ -99,7 +138,14 @@ public final class AutoPatchCoordinator {
     private PatchManifest cachedMenuManifest = null;
 
     public AutoPatchCoordinator(Path shaderpacksDir, Callbacks callbacks) {
-        this(shaderpacksDir, callbacks, ForkJoinPool.commonPool(), DEFAULT_SETTLE_TICKS, DEFAULT_VERIFY_TICKS);
+        this(
+                shaderpacksDir,
+                callbacks,
+                ForkJoinPool.commonPool(),
+                DEFAULT_SETTLE_TICKS,
+                DEFAULT_VERIFY_TICKS,
+                DEFAULT_RELOAD_YIELD_TICKS
+        );
     }
 
     public AutoPatchCoordinator(
@@ -109,11 +155,23 @@ public final class AutoPatchCoordinator {
             int settleDelayTicks,
             int verifyDelayTicks
     ) {
+        this(shaderpacksDir, callbacks, executor, settleDelayTicks, verifyDelayTicks, 0);
+    }
+
+    public AutoPatchCoordinator(
+            Path shaderpacksDir,
+            Callbacks callbacks,
+            Executor executor,
+            int settleDelayTicks,
+            int verifyDelayTicks,
+            int reloadYieldTicks
+    ) {
         this.shaderpacksDir = shaderpacksDir;
         this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
         this.executor = executor != null ? executor : Runnable::run;
         this.settleDelayTicks = Math.max(0, settleDelayTicks);
         this.verifyDelayTicks = Math.max(0, verifyDelayTicks);
+        this.reloadYieldTicks = Math.max(0, reloadYieldTicks);
     }
 
     public State getState() {
@@ -124,7 +182,15 @@ public final class AutoPatchCoordinator {
         if (state == State.SETTLING) {
             state = State.IDLE;
             settlingPackName = null;
+        } else if (state == State.PREPARING_RELOAD) {
+            clearPreparedReload();
+            state = State.IDLE;
+            callbacks.onShaderReloadFinished(false);
+        } else if (state == State.PATCHING_ASYNC && pendingStartedNotified) {
+            pendingStartedNotified = false;
+            callbacks.onShaderReloadFinished(false);
         }
+        lastPrePatchCheckedPack = null;
         // Keep session opt-outs / rollback blocks intact, but allow re-announcing status when entering a new world
         announcedReadyKeys.clear();
     }
@@ -155,11 +221,25 @@ public final class AutoPatchCoordinator {
         userOptedOutPacks.remove(name);
         failedSessionPacks.remove(name);
         unsupportedSessionPacks.remove(name);
+        prePatchedPacks.remove(name);
+        freshlyPrePatchedPacks.remove(name);
     }
 
     private void invalidateMenuCache() {
         cachedMenuPackName = null;
         cachedMenuManifest = null;
+        lastPrePatchCheckedPack = null;
+    }
+
+    private void clearPreparedReload() {
+        prepSourceName = null;
+        prepTargetName = null;
+        prepExpectedCurrentPack = null;
+        prepIsUpgrade = false;
+        prepWasFreshPatch = false;
+        prepJobMode = null;
+        prepCountdown = 0;
+        prepMaxWait = 0;
     }
 
     public void tick(
@@ -206,6 +286,42 @@ public final class AutoPatchCoordinator {
             AnchorPatchEngine.TextureSyntax syntax,
             Path externalRecipesDir
     ) {
+        tick(
+                inWorld,
+                canOperateOnMenu,
+                screenOpen,
+                false,
+                autoPatchEnabled,
+                shadersInUse,
+                shadersEnabledInConfig,
+                activePackName,
+                configuredPackName,
+                pipelineId,
+                pipelineCompiledHealthy,
+                activeManifest,
+                syntax,
+                externalRecipesDir
+        );
+    }
+
+    public void tick(
+            boolean inWorld,
+            boolean canOperateOnMenu,
+            boolean screenOpen,
+            boolean allowBackgroundPrePatch,
+            boolean autoPatchEnabled,
+            boolean shadersInUse,
+            boolean shadersEnabledInConfig,
+            String activePackName,
+            String configuredPackName,
+            int pipelineId,
+            boolean pipelineCompiledHealthy,
+            PatchManifest activeManifest,
+            AnchorPatchEngine.TextureSyntax syntax,
+            Path externalRecipesDir
+    ) {
+        drainCompletedPrePatch();
+
         String activePack = normalizePackName(activePackName);
         String configuredPack = normalizePackName(configuredPackName);
         boolean canAct = inWorld ? !screenOpen : canOperateOnMenu;
@@ -297,14 +413,50 @@ public final class AutoPatchCoordinator {
             return;
         }
 
+        // 1b. Handle frame-yield phase before synchronous Iris/Oculus GPU shader compilation
+        if (state == State.PREPARING_RELOAD) {
+            if (!canAct) {
+                return;
+            }
+            String currentPackNow = inWorld
+                    ? (shadersInUse ? activePack : (shadersEnabledInConfig ? configuredPack : ""))
+                    : (shadersEnabledInConfig ? configuredPack : "");
+            if (!shadersEnabledInConfig || !Objects.equals(prepExpectedCurrentPack, currentPackNow)) {
+                clearPreparedReload();
+                state = State.IDLE;
+                lastObservedPack = currentPackNow;
+                callbacks.onShaderReloadFinished(false);
+                return;
+            }
+            if (prepCountdown > 0) {
+                prepCountdown--;
+            }
+            if (prepMaxWait > 0) {
+                prepMaxWait--;
+            }
+            boolean readyToBlock = (prepCountdown <= 0 && callbacks.isReloadOverlayRendered()) || prepMaxWait <= 0;
+            if (!readyToBlock) {
+                return;
+            }
+            String srcName = prepSourceName;
+            String targetName = prepTargetName;
+            boolean isUpgrade = prepIsUpgrade;
+            boolean wasFreshPatch = prepWasFreshPatch;
+            AsyncJobMode mode = prepJobMode;
+            clearPreparedReload();
+            executePreparedReload(srcName, targetName, isUpgrade, wasFreshPatch, mode);
+            return;
+        }
+
         // 2. Handle in-flight background async patch/check completion (works on BOTH Title Screen & In-World)
         if (state == State.PATCHING_ASYNC) {
             if (pendingPatchFuture == null || !pendingPatchFuture.isDone()) {
-                drainPendingStartedNotice();
+                if (canAct) {
+                    drainPendingStartedNotice();
+                }
                 return;
             }
             if (!canAct) {
-                drainPendingStartedNotice();
                 return; // Wait until player closes GUI / returns to TitleScreen or gameplay before reloading shaders
             }
             AsyncTaskResult result = null;
@@ -334,6 +486,9 @@ public final class AutoPatchCoordinator {
                     unsupportedSessionPacks.add(expectedCurrent);
                 }
                 state = State.IDLE;
+                if (alreadyNotifiedStarted) {
+                    callbacks.onShaderReloadFinished(false);
+                }
                 return;
             }
 
@@ -341,6 +496,9 @@ public final class AutoPatchCoordinator {
                 if (srcName != null) failedSessionPacks.add(srcName);
                 if (targetName != null) failedSessionPacks.add(targetName);
                 state = State.IDLE;
+                if (alreadyNotifiedStarted) {
+                    callbacks.onShaderReloadFinished(false);
+                }
                 String reason = err != null ? String.valueOf(err.getMessage())
                         : (result != null && result.errorMessage() != null ? result.errorMessage() : "Unknown patch error");
                 callbacks.onAutoPatchFailed(srcName != null ? srcName : "", reason);
@@ -355,39 +513,38 @@ public final class AutoPatchCoordinator {
             if (!shadersEnabledInConfig || !Objects.equals(expectedCurrent, currentPackNow)) {
                 state = State.IDLE;
                 lastObservedPack = currentPackNow;
-                return;
-            }
-
-            boolean wasFreshPatch = (result.kind() == AsyncOutcomeKind.PATCHED);
-            if (wasFreshPatch && !alreadyNotifiedStarted) {
-                callbacks.onAutoPatchStarted(
-                        srcName != null ? srcName : "",
-                        result.family() != null ? result.family() : "",
-                        isUpgrade
-                );
-            }
-
-            invalidateMenuCache();
-            callbacks.invalidatePackCache();
-            boolean switched = isUpgrade
-                    ? callbacks.reloadShaderPack()
-                    : callbacks.selectAndReloadShaderPack(targetName);
-            if (!switched) {
-                if (srcName != null) failedSessionPacks.add(srcName);
-                if (targetName != null) failedSessionPacks.add(targetName);
-                state = State.IDLE;
-                if (mode != AsyncJobMode.PATCH_OR_CACHE || wasFreshPatch) {
-                    callbacks.onAutoPatchFailed(srcName != null ? srcName : "", "Unable to switch Iris/Oculus shader pack");
+                if (alreadyNotifiedStarted) {
+                    callbacks.onShaderReloadFinished(false);
                 }
                 return;
             }
 
-            verifyExpectedPack = targetName;
-            verifyRollbackPack = srcName;
-            verifyWasFreshPatch = wasFreshPatch;
-            verifyWasUpgrade = isUpgrade;
-            verifyCountdown = verifyDelayTicks;
-            state = State.VERIFYING_RELOAD;
+            boolean newlyPatchedNow = (result.kind() == AsyncOutcomeKind.PATCHED);
+            boolean wasFreshPatch = newlyPatchedNow
+                    || (srcName != null && freshlyPrePatchedPacks.remove(srcName));
+            String family = result.family() != null ? result.family() : "";
+            if (newlyPatchedNow && !alreadyNotifiedStarted) {
+                callbacks.onAutoPatchStarted(
+                        srcName != null ? srcName : "",
+                        family,
+                        isUpgrade
+                );
+            }
+
+            callbacks.onPrepareShaderReload(targetName != null ? targetName : "", family, isUpgrade, wasFreshPatch);
+            if (reloadYieldTicks <= 0) {
+                executePreparedReload(srcName, targetName, isUpgrade, wasFreshPatch, mode);
+            } else {
+                prepSourceName = srcName;
+                prepTargetName = targetName;
+                prepExpectedCurrentPack = expectedCurrent;
+                prepIsUpgrade = isUpgrade;
+                prepWasFreshPatch = wasFreshPatch;
+                prepJobMode = mode;
+                prepCountdown = reloadYieldTicks;
+                prepMaxWait = Math.max(reloadYieldTicks + 4, MAX_RELOAD_PREP_WAIT_TICKS);
+                state = State.PREPARING_RELOAD;
+            }
             return;
         }
 
@@ -395,6 +552,15 @@ public final class AutoPatchCoordinator {
             if (!inWorld && state == State.SETTLING) {
                 state = State.IDLE;
                 settlingPackName = null;
+            }
+            if (screenOpen && allowBackgroundPrePatch && state == State.IDLE) {
+                maybeStartBackgroundPrePatch(
+                        autoPatchEnabled,
+                        shadersEnabledInConfig,
+                        configuredPack,
+                        syntax,
+                        externalRecipesDir
+                );
             }
             return;
         }
@@ -439,8 +605,8 @@ public final class AutoPatchCoordinator {
                     return;
                 }
                 // M-10: Settle BEFORE scanning ZIP / launching async worker so ticks never spam ZIP I/O!
-                if (advanceSettle(configuredPack)) {
-                    if (AnchorPatchEngine.isPatchInProgress()) {
+                if (advanceSettle(configuredPack, !inWorld)) {
+                    if (AnchorPatchEngine.isPatchInProgress() || isBackgroundPrePatchRunning()) {
                         return;
                     }
                     System.out.println("[ArcaneLightBridge] Auto-recovering deleted patched pack '"
@@ -470,9 +636,9 @@ public final class AutoPatchCoordinator {
 
         // 4. Active/configured pack is ALREADY patched
         if (effectiveManifest != null) {
-            // Check ABI v1.1 / v1.2 / v1.3 -> v2.0 Auto-Upgrade if original source pack still exists
+            // Check ABI v1.x -> v2.0 or stale GLSL/recipe revision Auto-Upgrade if original source pack still exists
             if (autoPatchEnabled
-                    && !effectiveManifest.isAbiV20OrNewer()
+                    && effectiveManifest.needsPatchUpgrade()
                     && !observedPack.equals(PocShaderPackGenerator.POC_PACK_NAME)
                     && !failedSessionPacks.contains(observedPack)
                     && !unsupportedSessionPacks.contains(observedPack)
@@ -481,8 +647,8 @@ public final class AutoPatchCoordinator {
                 Path srcPath = resolveSafe(effectiveManifest.sourcePackName);
                 Path outDir = resolveSafe(observedPack);
                 if (srcPath != null && outDir != null && Files.exists(srcPath) && Files.isDirectory(outDir)) {
-                    if (advanceSettle(observedPack)) {
-                        if (AnchorPatchEngine.isPatchInProgress()) {
+                    if (advanceSettle(observedPack, !inWorld)) {
+                        if (AnchorPatchEngine.isPatchInProgress() || isBackgroundPrePatchRunning()) {
                             return;
                         }
                         launchAsyncJob(
@@ -523,11 +689,12 @@ public final class AutoPatchCoordinator {
             return;
         }
 
-        if (!advanceSettle(observedPack)) {
+        boolean useFastSettle = !inWorld || prePatchedPacks.contains(observedPack);
+        if (!advanceSettle(observedPack, useFastSettle)) {
             return;
         }
 
-        if (AnchorPatchEngine.isPatchInProgress()) {
+        if (AnchorPatchEngine.isPatchInProgress() || isBackgroundPrePatchRunning()) {
             return;
         }
 
@@ -599,16 +766,17 @@ public final class AutoPatchCoordinator {
         return trimmed;
     }
 
-    private boolean advanceSettle(String pack) {
+    private boolean advanceSettle(String pack, boolean fastSettle) {
+        int effectiveDelay = fastSettle ? Math.min(settleDelayTicks, FAST_SETTLE_TICKS) : settleDelayTicks;
         if (state != State.SETTLING || !Objects.equals(settlingPackName, pack)) {
-            if (settleDelayTicks <= 0) {
+            if (effectiveDelay <= 0) {
                 state = State.IDLE;
                 settlingPackName = null;
                 return true;
             }
             state = State.SETTLING;
             settlingPackName = pack;
-            settleCountdown = settleDelayTicks;
+            settleCountdown = effectiveDelay;
             return false;
         }
         if (settleCountdown > 0) {
@@ -618,6 +786,162 @@ public final class AutoPatchCoordinator {
         state = State.IDLE;
         settlingPackName = null;
         return true;
+    }
+
+    private void executePreparedReload(
+            String srcName,
+            String targetName,
+            boolean isUpgrade,
+            boolean wasFreshPatch,
+            AsyncJobMode mode
+    ) {
+        invalidateMenuCache();
+        callbacks.invalidatePackCache();
+        boolean switched = false;
+        try {
+            switched = isUpgrade
+                    ? callbacks.reloadShaderPack()
+                    : callbacks.selectAndReloadShaderPack(targetName);
+        } finally {
+            callbacks.onShaderReloadFinished(switched);
+        }
+        if (!switched) {
+            if (srcName != null) failedSessionPacks.add(srcName);
+            if (targetName != null) failedSessionPacks.add(targetName);
+            state = State.IDLE;
+            if (mode != AsyncJobMode.PATCH_OR_CACHE || wasFreshPatch) {
+                callbacks.onAutoPatchFailed(srcName != null ? srcName : "", "Unable to switch Iris/Oculus shader pack");
+            }
+            return;
+        }
+
+        verifyExpectedPack = targetName;
+        verifyRollbackPack = srcName;
+        verifyWasFreshPatch = wasFreshPatch;
+        verifyWasUpgrade = isUpgrade;
+        verifyCountdown = verifyDelayTicks;
+        state = State.VERIFYING_RELOAD;
+    }
+
+    private boolean isBackgroundPrePatchRunning() {
+        return prePatchFuture != null && !prePatchFuture.isDone();
+    }
+
+    private void drainCompletedPrePatch() {
+        if (prePatchFuture == null || !prePatchFuture.isDone()) {
+            return;
+        }
+        String src = prePatchSourceName;
+        PrePatchResult res = null;
+        try {
+            res = prePatchFuture.getNow(null);
+        } catch (Throwable ignored) {
+        }
+        prePatchFuture = null;
+        prePatchSourceName = null;
+        if (res == null) {
+            return;
+        }
+        if (res.outcome() == PrePatchOutcome.FRESHLY_PATCHED || res.outcome() == PrePatchOutcome.ALREADY_CACHED) {
+            if (res.sourcePackName() != null && !res.sourcePackName().isBlank()) {
+                prePatchedPacks.add(res.sourcePackName());
+                if (res.outcome() == PrePatchOutcome.FRESHLY_PATCHED) {
+                    freshlyPrePatchedPacks.add(res.sourcePackName());
+                }
+            }
+            if (res.targetPackName() != null && !res.targetPackName().isBlank()) {
+                prePatchedPacks.add(res.targetPackName());
+            }
+            cachedMenuPackName = null;
+            cachedMenuManifest = null;
+        } else if (res.outcome() == PrePatchOutcome.UNSUPPORTED) {
+            if (src != null && !src.isBlank()) {
+                unsupportedSessionPacks.add(src);
+            }
+        }
+    }
+
+    private void maybeStartBackgroundPrePatch(
+            boolean autoPatchEnabled,
+            boolean shadersEnabledInConfig,
+            String configuredPack,
+            AnchorPatchEngine.TextureSyntax syntax,
+            Path externalRecipesDir
+    ) {
+        if (!autoPatchEnabled || !shadersEnabledInConfig || configuredPack.isBlank()) {
+            return;
+        }
+        if (prePatchFuture != null) {
+            return;
+        }
+        if (Objects.equals(lastPrePatchCheckedPack, configuredPack)) {
+            return;
+        }
+        if (configuredPack.endsWith(ShaderPackDetector.PATCHED_SUFFIX)
+                || configuredPack.equals(PocShaderPackGenerator.POC_PACK_NAME)
+                || userOptedOutPacks.contains(configuredPack)
+                || failedSessionPacks.contains(configuredPack)
+                || unsupportedSessionPacks.contains(configuredPack)
+                || isManualRevertToOriginal(lastObservedPack, configuredPack)) {
+            lastPrePatchCheckedPack = configuredPack;
+            return;
+        }
+        if (AnchorPatchEngine.isPatchInProgress()) {
+            return;
+        }
+
+        Path srcPath = resolveSafe(configuredPack);
+        if (srcPath == null || !Files.exists(srcPath)) {
+            lastPrePatchCheckedPack = configuredPack;
+            return;
+        }
+        boolean isZip = Files.isRegularFile(srcPath) && configuredPack.toLowerCase(Locale.ROOT).endsWith(".zip");
+        String baseName = isZip ? configuredPack.substring(0, configuredPack.length() - 4) : configuredPack;
+        String targetName = baseName + ShaderPackDetector.PATCHED_SUFFIX;
+        Path outDir = resolveSafe(targetName);
+        if (outDir == null) {
+            lastPrePatchCheckedPack = configuredPack;
+            return;
+        }
+
+        lastPrePatchCheckedPack = configuredPack;
+        prePatchSourceName = configuredPack;
+        AnchorPatchEngine.TextureSyntax effSyntax = syntax != null
+                ? syntax : AnchorPatchEngine.TextureSyntax.CUSTOM_TEXTURE;
+
+        prePatchFuture = CompletableFuture.supplyAsync(() -> {
+            if (ShaderPackDetector.readManifestFromPack(srcPath) != null) {
+                return new PrePatchResult(PrePatchOutcome.SKIPPED, configuredPack, null);
+            }
+            String family = detectFamilySafe(srcPath, configuredPack);
+            if (family == null) {
+                return new PrePatchResult(PrePatchOutcome.UNSUPPORTED, configuredPack, null);
+            }
+
+            PatchManifest existing = Files.isDirectory(outDir) ? PatchManifest.readFromDirectory(outDir) : null;
+            boolean hasExternalOverride =
+                    PatchRecipe.findExternalOverrideFile(family, externalRecipesDir) != null;
+            if (existing != null
+                    && !existing.needsPatchUpgrade()
+                    && family.equals(existing.packFamily)
+                    && effSyntax.name().equalsIgnoreCase(existing.textureSyntax)
+                    && !hasExternalOverride) {
+                String currentSha = AnchorPatchEngine.computeSourceSha256(srcPath);
+                if (!currentSha.isEmpty() && currentSha.equals(existing.sourceSha256)) {
+                    AnchorPatchEngine.syncShaderSettingsTxt(srcPath, outDir);
+                    return new PrePatchResult(PrePatchOutcome.ALREADY_CACHED, configuredPack, targetName);
+                }
+            }
+
+            PatchRecipe recipe = PatchRecipe.loadWithExternalOverride(family, externalRecipesDir);
+            AnchorPatchEngine.PatchReport report = AnchorPatchEngine.patch(srcPath, outDir, recipe, effSyntax, false);
+            if (report != null && report.success()) {
+                System.out.println("[ArcaneLightBridge] Background pre-patched '" + configuredPack
+                        + "' -> '" + targetName + "' while menu was open.");
+                return new PrePatchResult(PrePatchOutcome.FRESHLY_PATCHED, configuredPack, targetName);
+            }
+            return new PrePatchResult(PrePatchOutcome.FAILED, configuredPack, targetName);
+        }, executor);
     }
 
     private void drainPendingStartedNotice() {
@@ -694,7 +1018,7 @@ public final class AutoPatchCoordinator {
                 boolean hasExternalOverride =
                         PatchRecipe.findExternalOverrideFile(family, externalRecipesDir) != null;
                 if (existing != null
-                        && existing.isAbiV20OrNewer()
+                        && !existing.needsPatchUpgrade()
                         && family.equals(existing.packFamily)
                         && effSyntax.name().equalsIgnoreCase(existing.textureSyntax)
                         && !hasExternalOverride) {

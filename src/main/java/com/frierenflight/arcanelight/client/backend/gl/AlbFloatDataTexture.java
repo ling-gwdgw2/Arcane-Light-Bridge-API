@@ -2,7 +2,7 @@
 package com.frierenflight.arcanelight.client.backend.gl;
 
 import com.frierenflight.arcanelight.api.LightBufferLayout;
-import com.mojang.blaze3d.platform.TextureUtil;
+import com.frierenflight.arcanelight.client.McClientCompat;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -58,21 +58,21 @@ public final class AlbFloatDataTexture extends AbstractTexture {
         this.emptyClearBuf.clear();
     }
 
-    @Override
+    // Intentionally omits @Override: satisfies AbstractTexture#load on MC 1.20.1/1.21.1
+    // while compiling cleanly on MC 1.21.4 where load(ResourceManager) moved to ReloadableTexture.
     public void load(ResourceManager resourceManager) {
-        // Called both on initial registration and during F3+T Resource Reload
-        Runnable doLoad = () -> {
+        reloadTexture();
+    }
+
+    /** Re-allocates and uploads cached light data on the render thread (safe across MC 1.20.1..1.21.4 F3+T reloads). */
+    public void reloadTexture() {
+        McClientCompat.enqueueRenderCall(() -> {
             allocated = false;
             allocatedHeight = 0;
             allocatedTexId = -1;
             ByteBuffer src = cachedIsEmpty ? this.emptyClearBuf : this.cachedBuffer;
             allocateAndUploadOnRenderThread(src, lastRequestedAbiV20);
-        };
-        if (RenderSystem.isOnRenderThread()) {
-            doLoad.run();
-        } else {
-            RenderSystem.recordRenderCall(doLoad::run);
-        }
+        });
     }
 
     /** Copies the caller's packed direct buffer and updates the live GL texture via async PBO. */
@@ -127,11 +127,7 @@ public final class AlbFloatDataTexture extends AbstractTexture {
             allocateAndUploadOnRenderThread(this.emptyClearBuf, keepV20);
             this.emptyClearBuf.clear();
         };
-        if (RenderSystem.isOnRenderThread()) {
-            doClear.run();
-        } else {
-            RenderSystem.recordRenderCall(doClear::run);
-        }
+        McClientCompat.enqueueRenderCall(doClear);
     }
 
     public boolean isAllocated() {
@@ -148,11 +144,7 @@ public final class AlbFloatDataTexture extends AbstractTexture {
         allocated = false;
         allocatedHeight = 0;
         allocatedTexId = -1;
-        if (RenderSystem.isOnRenderThread()) {
-            releaseOnRenderThread();
-        } else {
-            RenderSystem.recordRenderCall(this::releaseOnRenderThread);
-        }
+        McClientCompat.enqueueRenderCall(this::releaseOnRenderThread);
     }
 
     private void releaseOnRenderThread() {
@@ -330,26 +322,6 @@ public final class AlbFloatDataTexture extends AbstractTexture {
 
     @Override
     public void close() {
-        allocated = false;
-        allocatedHeight = 0;
-        allocatedTexId = -1;
-        Runnable cleanup = () -> {
-            allocated = false;
-            allocatedHeight = 0;
-            allocatedTexId = -1;
-            deletePbosOnRenderThread();
-            if (this.id != -1) {
-                try {
-                    TextureUtil.releaseTextureId(this.id);
-                } catch (Throwable ignored) {
-                }
-                this.id = -1;
-            }
-        };
-        if (RenderSystem.isOnRenderThread()) {
-            cleanup.run();
-        } else {
-            RenderSystem.recordRenderCall(cleanup::run);
-        }
+        releaseId();
     }
 }

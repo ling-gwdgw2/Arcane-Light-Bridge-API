@@ -60,6 +60,17 @@
   "gui.arcanelight_bridge.opt.auto_patch": "แพตช์และเปิดใช้อัตโนมัติ: %s",
   "gui.arcanelight_bridge.opt.auto_banner": "แสดงสรุป 4 ระบบอัตโนมัติ: %s",
   "gui.arcanelight_bridge.opt.auto_test_probe": "ทดสอบแสงอัตโนมัติ (แพตช์แรก): %s",
+  "gui.arcanelight_bridge.loading.title": "Arcane Light Bridge",
+  "gui.arcanelight_bridge.loading.patching": "กำลังเตรียมแพตช์เชเดอร์: %s",
+  "gui.arcanelight_bridge.loading.upgrading": "กำลังอัปเกรดเชเดอร์เป็น ABI 2.0: %s",
+  "gui.arcanelight_bridge.loading.compiling": "กำลังคอมไพล์เชเดอร์: %s",
+  "gui.arcanelight_bridge.loading.reloading": "กำลังรีโหลดเชเดอร์ที่ใช้งานอยู่...",
+  "gui.arcanelight_bridge.loading.patch_detail": "ขั้นตอน 1 / 2 • ติดตั้งระบบแสง Arcane Light Bridge และคัดลอกค่าตั้งค่าเดิม",
+  "gui.arcanelight_bridge.loading.please_wait": "ใช้เวลาเพียงครู่เดียว กรุณารอสักครู่...",
+  "gui.arcanelight_bridge.loading.compile_detail_1": "ขั้นตอน 2 / 2 • การ์ดจอกำลังคอมไพล์และสร้างแคชเชเดอร์ — เกมไม่ได้ค้าง",
+  "gui.arcanelight_bridge.loading.compile_detail_2": "การเปิดครั้งแรกอาจใช้เวลา 15-60 วินาที ครั้งถัดไปจะโหลดเร็วเกือบจะทันที",
+  "gui.arcanelight_bridge.loading.footer_version": "เวอร์ชัน: %s  |  ABI %s",
+  "gui.arcanelight_bridge.tip.direct_select": "คำแนะนำ: เลือก '<ชื่อแพ็ก> + ArcaneLightBridge' ในเมนู Shader Packs โดยตรงเพื่อลดเวลาโหลดซ้ำ",
   "gui.arcanelight_bridge.on": "เปิด",
   "gui.arcanelight_bridge.off": "ปิด"
 }

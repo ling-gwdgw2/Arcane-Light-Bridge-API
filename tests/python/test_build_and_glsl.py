@@ -21,17 +21,47 @@ import build_multiloader as bm  # noqa: E402
 
 
 class TestBuildAndGlsl(unittest.TestCase):
-    def test_forge_source_adaptation(self):
-        sample = (
-            'import net.neoforged.neoforge.common.ModConfigSpec;\n'
-            'public static final ModConfigSpec SPEC;\n'
-            'ResourceLocation id = ResourceLocation.fromNamespaceAndPath("arcanelight_bridge", "dynamic/light_data");\n'
+    def test_decoupled_config_and_mc_version_compat_overlays(self):
+        """Verifies zero ModConfigSpec/ForgeConfigSpec references and clean per-MC-version McClientCompat shims."""
+        cfg_path = os.path.join(
+            ROOT_DIR, 'src', 'main', 'java', 'com', 'frierenflight', 'arcanelight', 'config', 'ArcaneLightConfig.java'
         )
-        out = bm.adapt_common_source_for_forge(sample, 'Sample.java')
-        self.assertIn('net.minecraftforge.common.ForgeConfigSpec', out)
-        self.assertNotIn('ModConfigSpec', out)
-        self.assertIn('new ResourceLocation("arcanelight_bridge", "dynamic/light_data")', out)
-        self.assertNotIn('fromNamespaceAndPath', out)
+        with open(cfg_path, 'r', encoding='utf-8') as f:
+            cfg_src = f.read()
+        cfg_code = re.sub(r'/\*.*?\*/', '', cfg_src, flags=re.S)
+        cfg_code = re.sub(r'//[^\n]*', '', cfg_code)
+        self.assertNotIn('ModConfigSpec', cfg_code)
+        self.assertNotIn('ForgeConfigSpec', cfg_code)
+        self.assertNotIn('nightconfig', cfg_code.lower())
+        self.assertIn('serializeToml()', cfg_code)
+        self.assertIn('ATOMIC_MOVE', cfg_code)
+
+        compat_1201 = os.path.join(
+            ROOT_DIR, 'versions', '1.20.1', 'src', 'main', 'java',
+            'com', 'frierenflight', 'arcanelight', 'client', 'McClientCompat.java'
+        )
+        compat_1211 = os.path.join(
+            ROOT_DIR, 'src', 'main', 'java',
+            'com', 'frierenflight', 'arcanelight', 'client', 'McClientCompat.java'
+        )
+        compat_1214 = os.path.join(
+            ROOT_DIR, 'versions', '1.21.4', 'src', 'main', 'java',
+            'com', 'frierenflight', 'arcanelight', 'client', 'McClientCompat.java'
+        )
+        with open(compat_1201, 'r', encoding='utf-8') as f:
+            s20 = f.read()
+        with open(compat_1211, 'r', encoding='utf-8') as f:
+            s21 = f.read()
+        with open(compat_1214, 'r', encoding='utf-8') as f:
+            s214 = f.read()
+
+        self.assertIn('new ResourceLocation(namespace, path)', s20)
+        self.assertNotIn('fromNamespaceAndPath', s20)
+        self.assertIn('ResourceLocation.fromNamespaceAndPath(namespace, path)', s21)
+        self.assertIn('level.getMinBuildHeight()', s21)
+        self.assertIn('level.getMinY()', s214)
+        self.assertIn('level.getMaxY() + 1', s214)
+        self.assertNotIn('getMinBuildHeight', s214)
 
     def test_all_production_glsl_includes_safe(self):
         glsl_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'glsl')
@@ -338,8 +368,8 @@ class TestBuildAndGlsl(unittest.TestCase):
                 if rule.get('optional') and rule['id'].endswith('_inject'):
                     self.assertTrue(req, f'Optional inject rule {fam}/{rule["id"]} must declare requiresRule')
 
-    def test_forge_mods_toml_display_test_and_balanced_paren_adaptation(self):
-        """Audits H-15, L-9 & L-11: Forge mods.toml displayTest + balanced-paren ResourceLocation adaptation."""
+    def test_forge_fabric_and_neoforge_1214_manifests(self):
+        """Verifies Forge displayTest, Fabric fabric.mod.json template, NeoForge 1.21.4 manifest, and 7 targets."""
         forge_toml = os.path.join(ROOT_DIR, 'forge', 'src', 'main', 'resources', 'META-INF', 'mods.toml')
         with open(forge_toml, 'r', encoding='utf-8') as f:
             toml_text = f.read()
@@ -348,12 +378,26 @@ class TestBuildAndGlsl(unittest.TestCase):
         for fam_name in ('Bliss', 'Complementary', 'BSL', 'Photon', 'Solas', 'MakeUp'):
             self.assertIn(fam_name, toml_text, f'Forge mods.toml description should mention {fam_name}')
 
-        nested = 'ResourceLocation rl = ResourceLocation.fromNamespaceAndPath(getNs("mod"), buildPath("dynamic", (1 + 2)));'
-        adapted = bm.adapt_common_source_for_forge(nested, 'Nested.java')
+        fab_json_path = os.path.join(ROOT_DIR, 'fabric', 'src', 'main', 'resources', 'fabric.mod.json')
+        with open(fab_json_path, 'r', encoding='utf-8') as f:
+            fab_meta = json.load(f)
+        self.assertEqual('arcanelight_bridge', fab_meta['id'])
+        self.assertEqual('Apache-2.0', fab_meta['license'])
+        self.assertEqual('logo.png', fab_meta['icon'])
+        self.assertEqual('client', fab_meta['environment'])
+        self.assertIn('client', fab_meta['entrypoints'])
+        self.assertIn('modmenu', fab_meta['entrypoints'])
+
+        nf1214_toml = os.path.join(ROOT_DIR, 'neoforge-1.21.4', 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml')
+        with open(nf1214_toml, 'r', encoding='utf-8') as f:
+            nf1214_text = f.read()
+        self.assertIn('versionRange="[1.21.4,1.21.5)"', nf1214_text)
+        self.assertIn('versionRange="[21.4,)"', nf1214_text)
+        self.assertIn('logoFile="logo.png"', nf1214_text)
+
         self.assertEqual(
-            'ResourceLocation rl = new ResourceLocation(getNs("mod"), buildPath("dynamic", (1 + 2)));',
-            adapted,
-            'Balanced-paren adaptation must preserve nested parentheses inside fromNamespaceAndPath()',
+            ('api', 'neoforge', 'forge', 'fabric-1.21.1', 'fabric-1.20.1', 'neoforge-1.21.4', 'fabric-1.21.4'),
+            bm.ALL_TARGETS,
         )
 
     def test_abi_v20_spot_and_area_mrp_glsl_math_and_symbols(self):
@@ -469,8 +513,9 @@ class TestBuildAndGlsl(unittest.TestCase):
         jump = math.sqrt(sum((p_pos[i] - p_neg[i])**2 for i in range(3)))
         self.assertLess(jump, 0.01, f'albAreaSpecPoint must not tear across planeDist==0 (jump={jump})')
 
-        # H-3: Area volumetric evaluates ray-plane intersection and smooth single-sided fade
-        self.assertIn('float planeDenom = dot(worldRayDir, a1.xyz);', vol_src)
+        # H-3 & P0 Volumetric Cliff Fix: Capsule & Area use dual-scale analytical intervals + smooth single-sided fade
+        self.assertIn('albRayCapsuleInterval(', vol_src)
+        self.assertIn('albRaySphereInterval(', vol_src)
         self.assertIn('sideFade = smoothstep(-0.20, 0.25, sideDot);', vol_src)
 
         # M-2: Unit-length Lspec everywhere in alb_eval_pbr.glsl (zero division by clamped specDist)
@@ -505,7 +550,7 @@ class TestBuildAndGlsl(unittest.TestCase):
         self.assertIn('Aling7788565', notice)
         self.assertIn('Apache License, Version 2.0', notice)
         self.assertIn('<artifactId>arcanelight-api</artifactId>', pom)
-        self.assertIn('<version>1.1.0</version>', pom)
+        self.assertIn('<version>1.2.0</version>', pom)
         self.assertIn('<maven.compiler.release>17</maven.compiler.release>', pom)
         self.assertIn('<maven.test.skip>true</maven.test.skip>', pom)
         self.assertIn('com/frierenflight/arcanelight/api/**/*.java', pom)
@@ -537,6 +582,7 @@ class TestBuildAndGlsl(unittest.TestCase):
 
         for toml_rel in (
             os.path.join('src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'),
+            os.path.join('neoforge-1.21.4', 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'),
             os.path.join('forge', 'src', 'main', 'resources', 'META-INF', 'mods.toml'),
         ):
             with open(os.path.join(ROOT_DIR, toml_rel), 'r', encoding='utf-8') as f:
@@ -571,17 +617,17 @@ class TestBuildAndGlsl(unittest.TestCase):
         self.assertIn("title='arcanelight-api'", bs)
         self.assertIn('os.path.relpath(jf, api_src_dir)', bs)
         self.assertIn("'logo.png' not in names", bs)
-        self.assertIn('\'logoFile="logo.png"\' in mc', bs)
+        self.assertIn('\'logoFile="logo.png"\' in mc_text', bs)
 
     def test_localization_percent_s_consistency_and_parity(self):
-        """Verifies EN/TH exact 63-key parity, standardized %s format specifiers (0 %d), and polished copy."""
+        """Verifies EN/TH exact 74-key parity, standardized %s format specifiers (0 %d), and splash assets."""
         lang_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'lang')
         with open(os.path.join(lang_dir, 'en_us.json'), 'r', encoding='utf-8') as f:
             en = json.load(f)
         with open(os.path.join(lang_dir, 'th_th.json'), 'r', encoding='utf-8') as f:
             th = json.load(f)
 
-        self.assertEqual(63, len(en), f'Expected 63 keys in en_us.json, got {len(en)}')
+        self.assertEqual(74, len(en), f'Expected 74 keys in en_us.json, got {len(en)}')
         self.assertEqual(list(en.keys()), list(th.keys()), 'EN/TH key set or ordering mismatch')
 
         fmt_re = re.compile(r'%(?:\d+\$)?[sd%]')
@@ -593,12 +639,238 @@ class TestBuildAndGlsl(unittest.TestCase):
             self.assertNotIn('%d', tv, f'Legacy %d specifier remaining in th_th.json[{k}]')
             self.assertEqual(fmt_re.findall(ev), fmt_re.findall(tv), f'Format specifier mismatch for {k}')
 
+        for required_loading_key in (
+            'gui.arcanelight_bridge.loading.title',
+            'gui.arcanelight_bridge.loading.patching',
+            'gui.arcanelight_bridge.loading.upgrading',
+            'gui.arcanelight_bridge.loading.compiling',
+            'gui.arcanelight_bridge.loading.reloading',
+            'gui.arcanelight_bridge.loading.patch_detail',
+            'gui.arcanelight_bridge.loading.please_wait',
+            'gui.arcanelight_bridge.loading.compile_detail_1',
+            'gui.arcanelight_bridge.loading.compile_detail_2',
+            'gui.arcanelight_bridge.loading.footer_version',
+            'gui.arcanelight_bridge.tip.direct_select',
+        ):
+            self.assertIn(required_loading_key, en, f'Missing key {required_loading_key} in en_us.json')
+            self.assertIn(required_loading_key, th, f'Missing key {required_loading_key} in th_th.json')
+
+        splash_path = os.path.join(
+            ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'textures', 'gui', 'shader_loading_bg.png'
+        )
+        mcmeta_path = splash_path + '.mcmeta'
+        self.assertTrue(os.path.isfile(splash_path), 'Missing full-screen shader_loading_bg.png')
+        self.assertTrue(os.path.isfile(mcmeta_path), 'Missing shader_loading_bg.png.mcmeta')
+        with open(splash_path, 'rb') as f:
+            raw = f.read()
+        self.assertEqual(raw[:8], b'\x89PNG\r\n\x1a\n', 'shader_loading_bg.png invalid PNG signature')
+        w, h = struct.unpack('>II', raw[16:24])
+        self.assertEqual((w, h), (1280, 720), f'Expected 1280x720 splash PNG, got {w}x{h}')
+        self.assertLess(len(raw), 700 * 1024, f'shader_loading_bg.png too large ({len(raw)} bytes)')
+        with open(mcmeta_path, 'r', encoding='utf-8') as f:
+            mcmeta = json.load(f)
+        self.assertTrue(mcmeta.get('texture', {}).get('blur'), 'splash .mcmeta must enable bilinear blur')
+        self.assertTrue(mcmeta.get('texture', {}).get('clamp'), 'splash .mcmeta must enable edge clamp')
+
         self.assertIn('%s ticks, lights packed, Voxel %s', en['gui.arcanelight_bridge.probe.passed'])
         self.assertIn('%s ticks, Point+Beam+Spot+Ring packed, Voxel %s', en['gui.arcanelight_bridge.probe.passed_v2'])
         self.assertIn('%s ทิก, ส่งแสงสำเร็จ, Voxel %s', th['gui.arcanelight_bridge.probe.passed'])
         self.assertIn('%s ทิก, ส่ง Point+Beam+Spot+Ring สำเร็จ, Voxel %s', th['gui.arcanelight_bridge.probe.passed_v2'])
         self.assertIn('ที่แพตช์แล้ว', th['gui.arcanelight_bridge.probe.inactive'])
         self.assertNotIn('ที่รองรับ', th['gui.arcanelight_bridge.probe.inactive'])
+
+    def test_closeup_capsule_and_area_volumetric_cliff_eliminated(self):
+        """P0 regression test: Dual-scale Capsule & Area interval integration has zero close-up nearFade cliff."""
+        glsl_dir = os.path.join(ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'glsl')
+        with open(os.path.join(glsl_dir, 'alb_volumetric.glsl'), 'r', encoding='utf-8') as f:
+            vol_src = f.read()
+
+        # Verify Capsule & Area loops use analytical intervals + per-tap nearFade (not single-point cliff)
+        eval_body = vol_src[vol_src.index('vec3 albEvaluateVolumetricScatterUv'):]
+        self.assertNotIn('albRaySegmentClosest(', eval_body)
+        self.assertIn('albRayCapsuleInterval(worldRayDir, maxRayDist, c0.xyz, c1.xyz, rWide)', eval_body)
+        self.assertIn('albRayCapsuleInterval(worldRayDir, maxRayDist, c0.xyz, c1.xyz, rTight)', eval_body)
+        self.assertIn('albRaySphereInterval(worldRayDir, maxRayDist, a0.xyz, rWide)', eval_body)
+        self.assertIn('albRaySphereInterval(worldRayDir, maxRayDist, a0.xyz, rTight)', eval_body)
+
+        def clamp(x, lo, hi):
+            return max(lo, min(hi, x))
+
+        def smoothstep(e0, e1, x):
+            t = clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+            return t * t * (3.0 - 2.0 * t)
+
+        def dot3(u, v):
+            return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+        def sub3(u, v):
+            return (u[0] - v[0], u[1] - v[1], u[2] - v[2])
+
+        def add3(u, v):
+            return (u[0] + v[0], u[1] + v[1], u[2] + v[2])
+
+        def mul3(u, s):
+            return (u[0] * s, u[1] * s, u[2] * s)
+
+        def len3(u):
+            return math.sqrt(dot3(u, u))
+
+        def norm3(u):
+            l = max(len3(u), 1e-12)
+            return (u[0] / l, u[1] / l, u[2] / l)
+
+        def ray_capsule_iv(ray_dir, max_ray_dist, a, b, radius):
+            v = sub3(b, a)
+            vv = dot3(v, v)
+            if vv <= 1e-5:
+                bs = dot3(a, ray_dir)
+                cs = dot3(a, a) - radius * radius
+                ds = bs * bs - cs
+                if ds <= 0.0:
+                    return (1.0, 0.0)
+                sq = math.sqrt(ds)
+                return (max(0.15, bs - sq), min(max_ray_dist, bs + sq))
+            seg_len = math.sqrt(vv)
+            axis = mul3(v, 1.0 / seg_len)
+            d_par = dot3(ray_dir, axis)
+            o_par = -dot3(a, axis)
+            d_perp = sub3(ray_dir, mul3(axis, d_par))
+            o_perp = sub3(mul3(a, -1.0), mul3(axis, o_par))
+            a_q = dot3(d_perp, d_perp)
+            b_q = dot3(d_perp, o_perp)
+            c_q = dot3(o_perp, o_perp) - radius * radius
+            s_lo, s_hi = 0.15, max_ray_dist
+            if a_q > 1e-6:
+                disc = b_q * b_q - a_q * c_q
+                if disc <= 0.0:
+                    return (1.0, 0.0)
+                sq = math.sqrt(disc)
+                if b_q >= 0.0:
+                    q = -(b_q + sq)
+                    r1 = q / a_q
+                    r2 = (c_q / q) if abs(q) > 1e-6 else ((-b_q + sq) / a_q)
+                else:
+                    q = -(b_q - sq)
+                    r2 = q / a_q
+                    r1 = (c_q / q) if abs(q) > 1e-6 else ((-b_q - sq) / a_q)
+                if r1 > r2:
+                    r1, r2 = r2, r1
+                s_lo = max(s_lo, r1)
+                s_hi = min(s_hi, r2)
+            elif c_q > 0.0:
+                return (1.0, 0.0)
+            if abs(d_par) > 1e-5:
+                t0 = (-radius - o_par) / d_par
+                t1 = (seg_len + radius - o_par) / d_par
+                s_lo = max(s_lo, min(t0, t1))
+                s_hi = min(s_hi, max(t0, t1))
+            elif o_par < -radius or o_par > seg_len + radius:
+                return (1.0, 0.0)
+            return (s_lo, s_hi)
+
+        def eval_capsule(ray_dir, max_ray_dist, a, b, max_r, core_r):
+            r_wide = max_r * 0.90
+            s_lo, s_hi = ray_capsule_iv(ray_dir, max_ray_dist, a, b, r_wide)
+            seg_span = s_hi - s_lo
+            if seg_span <= 0.02:
+                return 0.0
+            ab = sub3(b, a)
+            ab_sq = dot3(ab, ab)
+            tight_r = clamp(core_r * 2.2 + 0.6, 0.7, 3.2)
+            wide_r = clamp(max_r * 0.24, 2.0, 7.5)
+            r_tight = min(tight_r * 2.6, r_wide)
+            w_acc = 0.0
+            for i in range(4):
+                s_tap = s_lo + seg_span * ((i + 0.5) * 0.25)
+                tp = mul3(ray_dir, s_tap)
+                u = clamp(dot3(sub3(tp, a), ab) / ab_sq, 0.0, 1.0) if ab_sq > 1e-5 else 0.0
+                d = len3(sub3(tp, add3(a, mul3(ab, u))))
+                if d >= r_wide:
+                    continue
+                w_acc += math.exp(-d / wide_r) * (1.0 - smoothstep(max_r * 0.18, r_wide, d)) * smoothstep(0.45, 2.0, s_tap)
+            out = (w_acc * 0.25) * (seg_span / (seg_span + 2.0 * wide_r)) * 0.44
+            t_lo, t_hi = ray_capsule_iv(ray_dir, max_ray_dist, a, b, r_tight)
+            t_span = t_hi - t_lo
+            if t_span > 0.02:
+                t_acc = 0.0
+                for i in range(4):
+                    s_tap = t_lo + t_span * ((i + 0.5) * 0.25)
+                    tp = mul3(ray_dir, s_tap)
+                    u = clamp(dot3(sub3(tp, a), ab) / ab_sq, 0.0, 1.0) if ab_sq > 1e-5 else 0.0
+                    d = len3(sub3(tp, add3(a, mul3(ab, u))))
+                    if d >= r_tight:
+                        continue
+                    t_acc += (
+                        math.exp(-(d * d) / max(tight_r * tight_r, 0.15))
+                        * (1.0 - smoothstep(max_r * 0.18, r_wide, d))
+                        * (1.0 - smoothstep(r_tight * 0.45, r_tight, d))
+                        * smoothstep(0.45, 2.0, s_tap)
+                    )
+                out += (t_acc * 0.25) * (t_span / (t_span + 2.0 * tight_r)) * 0.80
+            return out
+
+        # 1. Exact close-up bug-report camera pose: horizontal & vertical 0.2-degree sweeps must have no step cliff
+        a_cl, b_cl = (-1.6, 0.0, -14.0), (4.5, -0.3, 6.0)
+        max_h_step = 0.0
+        prev = None
+        for deg10 in range(-600, 601, 2):
+            rad = math.radians(deg10 / 10.0)
+            val = eval_capsule(norm3((math.sin(rad), 0.05, -math.cos(rad))), 120.0, a_cl, b_cl, 20.0, 0.45)
+            if prev is not None:
+                max_h_step = max(max_h_step, abs(val - prev))
+            prev = val
+        self.assertLess(max_h_step, 0.008, f'Close-up horizontal sweep still has volumetric cliff: {max_h_step}')
+
+        max_v_step = 0.0
+        prev = None
+        for deg10 in range(-450, 451, 2):
+            rad = math.radians(deg10 / 10.0)
+            val = eval_capsule(norm3((0.15, math.sin(rad), -math.cos(rad))), 120.0, a_cl, b_cl, 20.0, 0.45)
+            if prev is not None:
+                max_v_step = max(max_v_step, abs(val - prev))
+            prev = val
+        self.assertLess(max_v_step, 0.008, f'Close-up vertical sweep still has volumetric cliff: {max_v_step}')
+
+        # 2. Far-view perpendicular brightness (z = -25) preserves lush atmospheric glow (~0.24..0.32 at center)
+        far_center = eval_capsule((0.0, 0.0, -1.0), 200.0, (-12.0, 0.0, -25.0), (12.0, 0.0, -25.0), 20.0, 0.45)
+        self.assertGreater(far_center, 0.22, f'Far-view capsule center too dim: {far_center}')
+        self.assertLess(far_center, 0.36, f'Far-view capsule center too bright: {far_center}')
+
+    def test_photon_rec2020_colorspace_spidereyes_guard_and_manifest_ordering(self):
+        """P1/P2 + Manifest ordering regression: Photon converts Rec.709<->Rec.2020, skips spidereyes, manifests use ordering=NONE."""
+        photon_path = os.path.join(
+            ROOT_DIR, 'src', 'main', 'resources', 'assets', 'arcanelight_bridge', 'patches', 'photon.json'
+        )
+        with open(photon_path, 'r', encoding='utf-8') as f:
+            photon = json.load(f)
+        rules = {r['id']: r['snippet'] for r in photon['rules']}
+
+        # P1: All 4 Photon injection rules convert ALB Linear Rec.709 output into Photon's Rec.2020 working space
+        for rid in (
+            'photon_deferred_pbr_inject',
+            'photon_translucent_diffuse_inject',
+            'photon_translucent_reflection_inject',
+            'photon_composite_volumetric_inject',
+        ):
+            self.assertIn('rec709_to_working_color', rules[rid], f'{rid} must convert radiance to Rec.2020')
+
+        for rid in ('photon_deferred_pbr_inject', 'photon_translucent_diffuse_inject'):
+            self.assertIn('working_to_display_color', rules[rid], f'{rid} must convert material.albedo/f0 from Rec.2020 to Rec.709')
+
+        # P2: Translucent hooks skip emissive PROGRAM_GBUFFERS_SPIDEREYES
+        for rid in ('photon_translucent_diffuse_inject', 'photon_translucent_reflection_inject'):
+            self.assertIn('#if !defined PROGRAM_GBUFFERS_SPIDEREYES', rules[rid], f'{rid} must guard PROGRAM_GBUFFERS_SPIDEREYES')
+
+        # Bonus: Prevent NeoForge/Forge ModSorter CyclePresentException via ordering="NONE" on optional zoltraak_cinematic
+        for toml_rel in (
+            os.path.join('src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'),
+            os.path.join('neoforge-1.21.4', 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml'),
+            os.path.join('forge', 'src', 'main', 'resources', 'META-INF', 'mods.toml'),
+        ):
+            with open(os.path.join(ROOT_DIR, toml_rel), 'r', encoding='utf-8') as f:
+                toml_text = f.read()
+            self.assertNotIn('ordering="AFTER"', toml_text, f'{toml_rel} must not use ordering="AFTER" (cycle risk)')
+            self.assertIn('ordering="NONE"', toml_text)
 
 
 if __name__ == '__main__':

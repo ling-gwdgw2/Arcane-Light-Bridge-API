@@ -1,7 +1,8 @@
 # Arcane Light Bridge — System & Rendering Architecture (`arcanelight_bridge`)
 
-**Version**: `1.1.0` (GPU ABI `v2.0`)  
-**Targets**: Public API-Only JAR (Java 17 Maven/JitPack), Minecraft NeoForge `1.21.1` (Java 21 + Iris) & Minecraft Forge `1.20.1` (Java 17 SRG + Oculus)  
+**Version**: `1.2.0` (GPU ABI `v2.0`)  
+**Targets**: Public API-Only JAR (Java 17 Maven/JitPack), NeoForge `1.21.1` & `1.21.4` (Java 21 + Iris), Forge `1.20.1` (Java 17 SRG + Oculus), and Fabric `1.20.1` / `1.21.1` / `1.21.4` (Intermediary + Iris + optional ModMenu)  
+**Config**: Zero-dependency Pure-Java Flat-TOML (`config/arcanelight_bridge-client.toml`, atomic writes, 100% compatible with v1.0/v1.1 files)  
 **License**: Apache License 2.0 (`Copyright 2026 Aling7788565`, attribution retained via `LICENSE` & `NOTICE.txt`) — Clean-Room Implementation (Zero Third-Party Shader Redistribution)
 
 ---

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """
-Arcane Light Bridge — Zero-Gradle Multi-Loader Build & Verification Pipeline
-Targets:
-  - API-Only        (Java 17, major <= 61, pure Java zero-dependency public API + sources JAR)
-  - NeoForge 1.21.1 (Java 21, major <= 65, Iris compatible)
-  - Forge 1.20.1    (Java 17, major <= 61, SRG remapped via tiny-remapper, Oculus compatible)
+Arcane Light Bridge — Zero-Gradle Multi-Loader & Multi-Version Build & Verification Pipeline
+Targets (v1.2.0):
+  - api             (Java 17, major <= 61, pure-Java zero-dependency public API + sources JAR)
+  - neoforge        (NeoForge 1.21.1, Java 21, Mojmap, Iris compatible)
+  - forge           (Forge 1.20.1, Java 17, SRG remapped via tiny-remapper, Oculus compatible)
+  - fabric-1.21.1   (Fabric 1.21.1, Java 21, Intermediary remapped, Iris + optional ModMenu)
+  - fabric-1.20.1   (Fabric 1.20.1, Java 17, Intermediary remapped, Iris + optional ModMenu)
+  - neoforge-1.21.4 (NeoForge 1.21.4, Java 21, Mojmap, Iris compatible)
+  - fabric-1.21.4   (Fabric 1.21.4, Java 21, Intermediary remapped, Iris + optional ModMenu)
 
 Copyright (c) 2026 Aling7788565 | Licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0)
 """
@@ -21,8 +25,9 @@ import unittest
 import zipfile
 
 MOD_ID = 'arcanelight_bridge'
-MOD_VERSION = '1.1.0'
+MOD_VERSION = '1.2.0'
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEPS_CACHE = os.path.join(BASE_DIR, 'deps_cache')
 
 # Sibling Zoltraak repo used as optional shared dependency/remapper cache when local libs/ are absent
 SIBLING_ZOLTRAAK_DIR = os.environ.get(
@@ -36,10 +41,14 @@ NEOFORGE_ONLY_FILES = {
     'NeoForgePlatformHelper.java',
 }
 
-NEOFORGE_ONLY_BYTECODE_MARKERS = (
-    b'net/neoforged/',
-    b'ModConfigSpec',
-    b'fromNamespaceAndPath',
+ALL_TARGETS = (
+    'api',
+    'neoforge',
+    'forge',
+    'fabric-1.21.1',
+    'fabric-1.20.1',
+    'neoforge-1.21.4',
+    'fabric-1.21.4',
 )
 
 GLSL_INCLUDES = (
@@ -54,23 +63,81 @@ PATCH_RECIPES = ('bliss', 'complementary', 'bsl', 'photon', 'solas', 'makeup')
 TARGET_SPECS = {
     'api': {
         'label': 'Public API-Only (Java 17)',
+        'loader': 'api',
+        'mc_version': None,
         'jar_name': f'{MOD_ID}-api-{MOD_VERSION}.jar',
         'sources_jar_name': f'{MOD_ID}-api-{MOD_VERSION}-sources.jar',
+        'java_release': 17,
         'max_major': 61,
     },
     'neoforge': {
         'label': 'NeoForge 1.21.1',
+        'loader': 'neoforge',
+        'mc_version': '1.21.1',
         'jar_name': f'{MOD_ID}-neoforge-1.21.1-{MOD_VERSION}.jar',
+        'java_release': 21,
         'max_major': 65,
         'manifest_path': 'META-INF/neoforge.mods.toml',
         'spi_impl': 'com.frierenflight.arcanelight.platform.neoforge.NeoForgePlatformHelper',
     },
     'forge': {
         'label': 'Forge 1.20.1',
+        'loader': 'forge',
+        'mc_version': '1.20.1',
         'jar_name': f'{MOD_ID}-forge-1.20.1-{MOD_VERSION}.jar',
+        'java_release': 17,
         'max_major': 61,
         'manifest_path': 'META-INF/mods.toml',
         'spi_impl': 'com.frierenflight.arcanelight.forge.platform.ForgePlatformHelper',
+    },
+    'fabric-1.21.1': {
+        'label': 'Fabric 1.21.1',
+        'loader': 'fabric',
+        'mc_version': '1.21.1',
+        'jar_name': f'{MOD_ID}-fabric-1.21.1-{MOD_VERSION}.jar',
+        'java_release': 21,
+        'max_major': 65,
+        'manifest_path': 'fabric.mod.json',
+        'spi_impl': 'com.frierenflight.arcanelight.fabric.platform.FabricPlatformHelper',
+        'mc_range': '>=1.21 <=1.21.1',
+        'fabricloader_range': '>=0.16.0',
+        'fabric_events_dir': os.path.join('fabric', '1.21', 'src', 'main', 'java'),
+    },
+    'fabric-1.20.1': {
+        'label': 'Fabric 1.20.1',
+        'loader': 'fabric',
+        'mc_version': '1.20.1',
+        'jar_name': f'{MOD_ID}-fabric-1.20.1-{MOD_VERSION}.jar',
+        'java_release': 17,
+        'max_major': 61,
+        'manifest_path': 'fabric.mod.json',
+        'spi_impl': 'com.frierenflight.arcanelight.fabric.platform.FabricPlatformHelper',
+        'mc_range': '1.20.1',
+        'fabricloader_range': '>=0.15.11',
+        'fabric_events_dir': os.path.join('fabric', '1.20.1', 'src', 'main', 'java'),
+    },
+    'neoforge-1.21.4': {
+        'label': 'NeoForge 1.21.4',
+        'loader': 'neoforge',
+        'mc_version': '1.21.4',
+        'jar_name': f'{MOD_ID}-neoforge-1.21.4-{MOD_VERSION}.jar',
+        'java_release': 21,
+        'max_major': 65,
+        'manifest_path': 'META-INF/neoforge.mods.toml',
+        'spi_impl': 'com.frierenflight.arcanelight.platform.neoforge.NeoForgePlatformHelper',
+    },
+    'fabric-1.21.4': {
+        'label': 'Fabric 1.21.4',
+        'loader': 'fabric',
+        'mc_version': '1.21.4',
+        'jar_name': f'{MOD_ID}-fabric-1.21.4-{MOD_VERSION}.jar',
+        'java_release': 21,
+        'max_major': 65,
+        'manifest_path': 'fabric.mod.json',
+        'spi_impl': 'com.frierenflight.arcanelight.fabric.platform.FabricPlatformHelper',
+        'mc_range': '1.21.4',
+        'fabricloader_range': '>=0.16.0',
+        'fabric_events_dir': os.path.join('fabric', '1.21', 'src', 'main', 'java'),
     },
 }
 
@@ -93,22 +160,47 @@ java_path = find_jdk_tool('java')
 
 
 def resolve_dep_dir(rel_path):
-    local = os.path.join(BASE_DIR, rel_path)
-    if os.path.isdir(local):
-        return local
-    sibling = os.path.join(SIBLING_ZOLTRAAK_DIR, rel_path)
-    if os.path.isdir(sibling):
-        return sibling
-    return local
+    for root in (BASE_DIR, SIBLING_ZOLTRAAK_DIR):
+        cand = os.path.join(root, rel_path)
+        if os.path.isdir(cand):
+            return cand
+    if rel_path == os.path.join('tools', 'remapper'):
+        cached = os.path.join(DEPS_CACHE, 'remapper')
+        if os.path.isdir(cached):
+            return cached
+    return os.path.join(BASE_DIR, rel_path)
 
 
-def find_optional_zoltraak_jar(loader_key):
-    pattern = f'zoltraak_cinematic-{loader_key}-*.jar'
-    for search_root in (BASE_DIR, SIBLING_ZOLTRAAK_DIR):
-        matches = sorted(glob.glob(os.path.join(search_root, pattern)))
-        if matches:
-            return matches[-1]
-    return None
+def ensure_zoltraak_compile_jar(loader_key):
+    """Returns real sibling Zoltraak JAR when available, otherwise compiles pure-Java API stubs."""
+    if loader_key in ('neoforge', 'forge'):
+        pattern = f'zoltraak_cinematic-{loader_key}-*.jar'
+        for search_root in (BASE_DIR, SIBLING_ZOLTRAAK_DIR):
+            matches = sorted(glob.glob(os.path.join(search_root, pattern)))
+            if matches:
+                return matches[-1]
+    stub_jar = os.path.join(BASE_DIR, 'build', 'stubs', 'zoltraak-api-stub.jar')
+    if os.path.isfile(stub_jar):
+        return stub_jar
+    stub_src = os.path.join(BASE_DIR, 'tools', 'stubs', 'zoltraak')
+    stub_classes = os.path.join(BASE_DIR, 'build', 'stubs', 'zoltraak_classes')
+    if os.path.exists(stub_classes):
+        shutil.rmtree(stub_classes)
+    os.makedirs(stub_classes, exist_ok=True)
+    stub_files = collect_java_files(stub_src)
+    res = subprocess.run(
+        [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none', '-d', stub_classes] + stub_files,
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f'Failed compiling Zoltraak API stubs:\n{res.stderr}')
+    res_jar = subprocess.run(
+        [jar_path, '--create', '--file', stub_jar, '-C', stub_classes, '.'],
+        capture_output=True, text=True,
+    )
+    if res_jar.returncode != 0:
+        raise RuntimeError(f'Failed packaging Zoltraak API stub JAR:\n{res_jar.stderr}')
+    return stub_jar
 
 
 def collect_java_files(root_dir):
@@ -120,105 +212,28 @@ def collect_java_files(root_dir):
     return files
 
 
-def _replace_rl_from_namespace_and_path(code):
-    """Replaces ResourceLocation.fromNamespaceAndPath(a, b) with new ResourceLocation(a, b)
-    using balanced-parenthesis, string-, and comment-aware scanning."""
-    marker = 'ResourceLocation.fromNamespaceAndPath('
-    out = []
-    i = 0
-    n = len(code)
-    while i < n:
-        c = code[i]
-        # Preserve comments and string/char literals untouched
-        if c == '/' and i + 1 < n and code[i + 1] == '/':
-            nl = code.find('\n', i + 2)
-            end = n if nl < 0 else nl + 1
-            out.append(code[i:end])
-            i = end
-            continue
-        if c == '/' and i + 1 < n and code[i + 1] == '*':
-            end = code.find('*/', i + 2)
-            end = n if end < 0 else end + 2
-            out.append(code[i:end])
-            i = end
-            continue
-        if c in ('"', "'"):
-            q = c
-            j = i + 1
-            while j < n:
-                if code[j] == '\\':
-                    j += 2
-                    continue
-                if code[j] == q:
-                    j += 1
-                    break
-                j += 1
-            out.append(code[i:j])
-            i = j
-            continue
-
-        if code.startswith(marker, i) and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in ('_', '$'))):
-            arg_start = i + len(marker)
-            j = arg_start
-            depth = 1
-            comma_idx = -1
-            while j < n and depth > 0:
-                ch = code[j]
-                if ch == '/' and j + 1 < n and code[j + 1] == '/':
-                    nl = code.find('\n', j + 2)
-                    j = n if nl < 0 else nl + 1
-                    continue
-                if ch == '/' and j + 1 < n and code[j + 1] == '*':
-                    end = code.find('*/', j + 2)
-                    j = n if end < 0 else end + 2
-                    continue
-                if ch in ('"', "'"):
-                    q = ch
-                    j += 1
-                    while j < n:
-                        if code[j] == '\\':
-                            j += 2
-                            continue
-                        if code[j] == q:
-                            j += 1
-                            break
-                        j += 1
-                    continue
-                if ch in ('(', '[', '{'):
-                    depth += 1
-                elif ch in (')', ']', '}'):
-                    depth -= 1
-                    if depth == 0:
-                        break
-                elif ch == ',' and depth == 1 and comma_idx < 0:
-                    comma_idx = j
-                j += 1
-
-            if depth == 0 and comma_idx >= 0:
-                arg1 = _replace_rl_from_namespace_and_path(code[arg_start:comma_idx].strip())
-                arg2 = _replace_rl_from_namespace_and_path(code[comma_idx + 1:j].strip())
-                out.append(f'new ResourceLocation({arg1}, {arg2})')
-                i = j + 1
+def copy_java_tree(src_root, dst_root, exclude_names=()):
+    count = 0
+    for root, _, files in os.walk(src_root):
+        for fname in sorted(files):
+            if not fname.endswith('.java') or fname in exclude_names:
                 continue
-
-        out.append(c)
-        i += 1
-    return ''.join(out)
-
-
-def adapt_common_source_for_forge(code, filename=''):
-    """Adapts NeoForge 1.21.1 shared trunk Java source into Forge 1.20.1 Java 17 source."""
-    code = code.replace('net.neoforged.neoforge.common.ModConfigSpec', 'net.minecraftforge.common.ForgeConfigSpec')
-    code = code.replace('ModConfigSpec', 'ForgeConfigSpec')
-    code = _replace_rl_from_namespace_and_path(code)
-    return code
+            src_f = os.path.join(root, fname)
+            rel = os.path.relpath(src_f, src_root)
+            dst_f = os.path.join(dst_root, rel)
+            os.makedirs(os.path.dirname(dst_f), exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+            count += 1
+    return count
 
 
-def stamp_manifest_version(src_path, dst_path):
+def stamp_template_file(src_path, dst_path, replacements):
     os.makedirs(os.path.dirname(dst_path), exist_ok=True)
     with open(src_path, 'r', encoding='utf-8') as rf:
-        content = rf.read().replace('${mod_version}', MOD_VERSION)
-    with open(dst_path, 'w', encoding='utf-8') as wf:
+        content = rf.read()
+    for k, v in replacements.items():
+        content = content.replace(k, str(v))
+    with open(dst_path, 'w', encoding='utf-8', newline='\n') as wf:
         wf.write(content)
 
 
@@ -250,6 +265,22 @@ def clean_build():
         print(f'[Clean] Removed build staging directory: {build_dir}')
 
 
+def run_tiny_remapper(remapper_dir, src_jar, dst_jar, mappings_tiny, from_ns, to_ns, classpath_jars):
+    tiny_jars = glob.glob(os.path.join(remapper_dir, '*.jar'))
+    cmd = [
+        java_path, '-cp', os.pathsep.join(tiny_jars),
+        'net.fabricmc.tinyremapper.Main',
+        src_jar, dst_jar, mappings_tiny, from_ns, to_ns,
+        '--ignoreconflicts', '--fixpackageaccess',
+    ] + list(classpath_jars)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not os.path.isfile(dst_jar):
+        print(res.stdout)
+        print(res.stderr)
+        return False
+    return True
+
+
 def build_api():
     print('\n==================================================')
     print('  BUILDING: ARCANE LIGHT BRIDGE (API-ONLY JAVA 17)')
@@ -269,8 +300,7 @@ def build_api():
 
     print(f'[API] Compiling {len(java_files)} pure-Java API files with Java 17 (zero classpath deps)...')
     res = subprocess.run(
-        [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none',
-         '-d', out_dir] + java_files,
+        [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none', '-d', out_dir] + java_files,
         capture_output=True, text=True,
     )
     if res.returncode != 0:
@@ -302,7 +332,6 @@ def build_api():
         print(res_jar.stderr)
         return False
 
-    # Also build -sources.jar for IDE autocomplete and Javadoc inspection
     dst_pkg = os.path.join(src_stage, 'com', 'frierenflight', 'arcanelight', 'api')
     for jf in java_files:
         rel = os.path.relpath(jf, api_src_dir)
@@ -327,13 +356,13 @@ def build_api():
     return True
 
 
-def build_neoforge():
+def build_neoforge_1211():
     print('\n==================================================')
     print('  BUILDING: ARCANE LIGHT BRIDGE (NEOFORGE 1.21.1)')
     print('==================================================')
     libs_dir = resolve_dep_dir('libs')
     if not os.path.isdir(libs_dir):
-        print(f'[NeoForge FAIL] Missing libs/ directory: {libs_dir}')
+        print(f'[NeoForge 1.21.1 FAIL] Missing libs/ directory: {libs_dir}')
         return False
 
     out_dir = os.path.join(BASE_DIR, 'build', 'neoforge', 'classes')
@@ -341,33 +370,29 @@ def build_neoforge():
         shutil.rmtree(out_dir)
     os.makedirs(out_dir, exist_ok=True)
 
-    cp_entries = [os.path.join(libs_dir, '*')]
-    zol_jar = find_optional_zoltraak_jar('neoforge')
-    if zol_jar:
-        cp_entries.append(zol_jar)
-        print(f'[NeoForge] Soft-depend compile API: {os.path.basename(zol_jar)}')
-    else:
-        print('[NeoForge FAIL] Optional compile-time Zoltraak NeoForge JAR not found (needed for ZoltraakLightAdapter)')
-        return False
+    zol_jar = ensure_zoltraak_compile_jar('neoforge')
+    print(f'[NeoForge 1.21.1] Soft-depend compile API: {os.path.basename(zol_jar)}')
+    cp_entries = [os.path.join(libs_dir, '*'), zol_jar]
 
     java_files = collect_java_files(os.path.join(BASE_DIR, 'src', 'main', 'java'))
-    print(f'[NeoForge] Compiling {len(java_files)} Java files with Java 21...')
+    print(f'[NeoForge 1.21.1] Compiling {len(java_files)} Java files with Java 21...')
     res = subprocess.run(
-        [javac_path, '-encoding', 'UTF-8', '-source', '21', '-target', '21', '-proc:none',
+        [javac_path, '-encoding', 'UTF-8', '--release', '21', '-proc:none',
          '-cp', os.pathsep.join(cp_entries), '-d', out_dir] + java_files,
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        print('[NeoForge FAIL] Compilation failed!')
+        print('[NeoForge 1.21.1 FAIL] Compilation failed!')
         print(res.stderr)
         return False
-    print('[NeoForge SUCCESS] Compilation completed!')
+    print('[NeoForge 1.21.1 SUCCESS] Compilation completed!')
 
     res_src = os.path.join(BASE_DIR, 'src', 'main', 'resources')
     shutil.copytree(res_src, out_dir, dirs_exist_ok=True)
-    stamp_manifest_version(
+    stamp_template_file(
         os.path.join(res_src, 'META-INF', 'neoforge.mods.toml'),
         os.path.join(out_dir, 'META-INF', 'neoforge.mods.toml'),
+        {'${mod_version}': MOD_VERSION},
     )
     copy_legal_files(out_dir)
 
@@ -381,10 +406,80 @@ def build_neoforge():
         capture_output=True, text=True,
     )
     if res_jar.returncode != 0:
-        print('[NeoForge FAIL] JAR packaging failed!')
+        print('[NeoForge 1.21.1 FAIL] JAR packaging failed!')
         print(res_jar.stderr)
         return False
-    print(f'[NeoForge SUCCESS] Created: {jar_out} ({os.path.getsize(jar_out)} bytes)')
+    print(f'[NeoForge 1.21.1 SUCCESS] Created: {jar_out} ({os.path.getsize(jar_out)} bytes)')
+    return True
+
+
+def build_neoforge_1214():
+    print('\n==================================================')
+    print('  BUILDING: ARCANE LIGHT BRIDGE (NEOFORGE 1.21.4)')
+    print('==================================================')
+    mc_dir = os.path.join(DEPS_CACHE, 'mc', '1.21.4')
+    nf_dir = os.path.join(DEPS_CACHE, 'neoforge-1.21.4')
+    mc_named = os.path.join(mc_dir, 'client-1.21.4-named.jar')
+    if not os.path.isfile(mc_named) or not os.path.isdir(nf_dir):
+        print('[NeoForge 1.21.4 FAIL] Missing deps_cache for 1.21.4. Run: python tools/fetch_deps.py')
+        return False
+
+    stage_src = os.path.join(BASE_DIR, 'build', 'neoforge-1.21.4', 'src')
+    out_dir = os.path.join(BASE_DIR, 'build', 'neoforge-1.21.4', 'classes')
+    for d in (stage_src, out_dir):
+        if os.path.exists(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+
+    trunk_cnt = copy_java_tree(os.path.join(BASE_DIR, 'src', 'main', 'java'), stage_src)
+    ver_cnt = copy_java_tree(os.path.join(BASE_DIR, 'versions', '1.21.4', 'src', 'main', 'java'), stage_src)
+    nf_cnt = copy_java_tree(os.path.join(BASE_DIR, 'neoforge-1.21.4', 'src', 'main', 'java'), stage_src)
+
+    zol_jar = ensure_zoltraak_compile_jar('neoforge-1.21.4')
+    cp_entries = [
+        mc_named,
+        os.path.join(mc_dir, 'libs', '*'),
+        os.path.join(nf_dir, '*'),
+        zol_jar,
+    ]
+    staged_files = collect_java_files(stage_src)
+    print(f'[NeoForge 1.21.4] Compiling {len(staged_files)} staged files ({trunk_cnt} trunk, {ver_cnt} 1.21.4 compat, {nf_cnt} NF 21.4) with Java 21...')
+    res = subprocess.run(
+        [javac_path, '-encoding', 'UTF-8', '--release', '21', '-proc:none',
+         '-cp', os.pathsep.join(cp_entries), '-d', out_dir] + staged_files,
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        print('[NeoForge 1.21.4 FAIL] Compilation failed!')
+        print(res.stderr)
+        return False
+    print('[NeoForge 1.21.4 SUCCESS] Compilation completed!')
+
+    res_src = os.path.join(BASE_DIR, 'src', 'main', 'resources')
+    shutil.copytree(res_src, out_dir, dirs_exist_ok=True)
+    nf_res = os.path.join(BASE_DIR, 'neoforge-1.21.4', 'src', 'main', 'resources')
+    shutil.copytree(nf_res, out_dir, dirs_exist_ok=True)
+    stamp_template_file(
+        os.path.join(nf_res, 'META-INF', 'neoforge.mods.toml'),
+        os.path.join(out_dir, 'META-INF', 'neoforge.mods.toml'),
+        {'${mod_version}': MOD_VERSION},
+    )
+    copy_legal_files(out_dir)
+
+    manifest_file = os.path.join(BASE_DIR, 'build', 'neoforge-1.21.4', 'MANIFEST.MF')
+    write_manifest_file(manifest_file)
+    jar_out = os.path.join(BASE_DIR, TARGET_SPECS['neoforge-1.21.4']['jar_name'])
+    if os.path.exists(jar_out):
+        os.remove(jar_out)
+    res_jar = subprocess.run(
+        [jar_path, '--create', '--file', jar_out, '--manifest', manifest_file, '-C', out_dir, '.'],
+        capture_output=True, text=True,
+    )
+    if res_jar.returncode != 0:
+        print('[NeoForge 1.21.4 FAIL] JAR packaging failed!')
+        print(res_jar.stderr)
+        return False
+    print(f'[NeoForge 1.21.4 SUCCESS] Created: {jar_out} ({os.path.getsize(jar_out)} bytes)')
     return True
 
 
@@ -405,49 +500,16 @@ def build_forge():
             shutil.rmtree(d)
         os.makedirs(d, exist_ok=True)
 
-    # 1. Stage shared trunk files (adapted for Forge 1.20.1 Java 17)
-    trunk_root = os.path.join(BASE_DIR, 'src', 'main', 'java')
-    trunk_count = 0
-    for root, _, files in os.walk(trunk_root):
-        for fname in sorted(files):
-            if not fname.endswith('.java') or fname in NEOFORGE_ONLY_FILES:
-                continue
-            src_f = os.path.join(root, fname)
-            rel = os.path.relpath(src_f, trunk_root)
-            dst_f = os.path.join(stage_src, rel)
-            os.makedirs(os.path.dirname(dst_f), exist_ok=True)
-            with open(src_f, 'r', encoding='utf-8') as rf:
-                code = rf.read()
-            adapted = adapt_common_source_for_forge(code, fname)
-            with open(dst_f, 'w', encoding='utf-8') as wf:
-                wf.write(adapted)
-            trunk_count += 1
+    trunk_count = copy_java_tree(os.path.join(BASE_DIR, 'src', 'main', 'java'), stage_src, exclude_names=NEOFORGE_ONLY_FILES)
+    ver_count = copy_java_tree(os.path.join(BASE_DIR, 'versions', '1.20.1', 'src', 'main', 'java'), stage_src)
+    forge_count = copy_java_tree(os.path.join(BASE_DIR, 'forge', 'src', 'main', 'java'), stage_src)
 
-    # 2. Overlay Forge 1.20.1 files
-    forge_src_root = os.path.join(BASE_DIR, 'forge', 'src', 'main', 'java')
-    forge_count = 0
-    for root, _, files in os.walk(forge_src_root):
-        for fname in sorted(files):
-            if not fname.endswith('.java'):
-                continue
-            src_f = os.path.join(root, fname)
-            rel = os.path.relpath(src_f, forge_src_root)
-            dst_f = os.path.join(stage_src, rel)
-            os.makedirs(os.path.dirname(dst_f), exist_ok=True)
-            shutil.copy2(src_f, dst_f)
-            forge_count += 1
-
-    cp_entries = [os.path.join(libs_forge, '*')]
-    zol_forge_jar = find_optional_zoltraak_jar('forge')
-    if zol_forge_jar:
-        cp_entries.append(zol_forge_jar)
-        print(f'[Forge] Soft-depend compile API: {os.path.basename(zol_forge_jar)}')
-    else:
-        print('[Forge FAIL] Optional compile-time Zoltraak Forge JAR not found')
-        return False
+    zol_forge_jar = ensure_zoltraak_compile_jar('forge')
+    print(f'[Forge] Soft-depend compile API: {os.path.basename(zol_forge_jar)}')
+    cp_entries = [os.path.join(libs_forge, '*'), zol_forge_jar]
 
     staged_files = collect_java_files(stage_src)
-    print(f'[Forge] Compiling {len(staged_files)} staged files ({trunk_count} trunk + {forge_count} forge) with Java 17...')
+    print(f'[Forge] Compiling {len(staged_files)} staged files ({trunk_count} trunk + {ver_count} 1.20.1 compat + {forge_count} forge) with Java 17...')
     res = subprocess.run(
         [javac_path, '-encoding', 'UTF-8', '--release', '17', '-proc:none',
          '-cp', os.pathsep.join(cp_entries), '-d', out_dir] + staged_files,
@@ -459,7 +521,6 @@ def build_forge():
         return False
     print('[Forge SUCCESS] Compilation completed!')
 
-    # 3. Copy shared resources + Forge overrides
     res_src = os.path.join(BASE_DIR, 'src', 'main', 'resources')
     shutil.copytree(res_src, out_dir, dirs_exist_ok=True)
     nf_toml = os.path.join(out_dir, 'META-INF', 'neoforge.mods.toml')
@@ -468,9 +529,10 @@ def build_forge():
 
     forge_res = os.path.join(BASE_DIR, 'forge', 'src', 'main', 'resources')
     shutil.copytree(forge_res, out_dir, dirs_exist_ok=True)
-    stamp_manifest_version(
+    stamp_template_file(
         os.path.join(forge_res, 'META-INF', 'mods.toml'),
         os.path.join(out_dir, 'META-INF', 'mods.toml'),
+        {'${mod_version}': MOD_VERSION},
     )
     copy_legal_files(out_dir)
 
@@ -491,26 +553,110 @@ def build_forge():
         print(res_jar.stderr)
         return False
 
-    # 4. Remap Mojang -> SRG via tiny-remapper
-    tiny_jars = glob.glob(os.path.join(remapper_dir, '*.jar'))
     srg_tiny = os.path.join(remapper_dir, 'mappings-srg.tiny')
     mc_merged = os.path.join(libs_forge, 'forge-1.20.1-minecraft-merged.jar')
     forge_univ = os.path.join(libs_forge, 'forge-universal.jar')
-    remap_cmd = [
-        java_path, '-cp', os.pathsep.join(tiny_jars),
-        'net.fabricmc.tinyremapper.Main',
-        moj_jar, final_jar, srg_tiny, 'named', 'srg',
-        '--ignoreconflicts', '--fixpackageaccess',
-        mc_merged, forge_univ,
-    ]
     print('[Forge] Remapping bytecode to SRG (Searge) mappings for Forge 1.20.1...')
-    res_rm = subprocess.run(remap_cmd, capture_output=True, text=True)
-    if res_rm.returncode != 0 or not os.path.isfile(final_jar):
+    if not run_tiny_remapper(remapper_dir, moj_jar, final_jar, srg_tiny, 'named', 'srg', [mc_merged, forge_univ]):
         print('[Forge FAIL] SRG remapping failed!')
-        print(res_rm.stdout)
-        print(res_rm.stderr)
         return False
     print(f'[Forge SUCCESS] Remapped and Created: {final_jar} ({os.path.getsize(final_jar)} bytes)')
+    return True
+
+
+def build_fabric(target_key):
+    spec = TARGET_SPECS[target_key]
+    mc_ver = spec['mc_version']
+    java_rel = spec['java_release']
+    print('\n==================================================')
+    print(f"  BUILDING: ARCANE LIGHT BRIDGE ({spec['label'].upper()})")
+    print('==================================================')
+
+    mc_dir = os.path.join(DEPS_CACHE, 'mc', mc_ver)
+    fab_dir = os.path.join(DEPS_CACHE, 'fabric', mc_ver)
+    remapper_dir = resolve_dep_dir(os.path.join('tools', 'remapper'))
+    mc_named = os.path.join(mc_dir, f'client-{mc_ver}-named.jar')
+    merged_tiny = os.path.join(mc_dir, f'mappings-merged-{mc_ver}.tiny')
+    fab_named_dir = os.path.join(fab_dir, 'named')
+    loader_jars = glob.glob(os.path.join(fab_dir, 'fabric-loader-*.jar'))
+
+    if not os.path.isfile(mc_named) or not os.path.isfile(merged_tiny) or not os.path.isdir(fab_named_dir) or not loader_jars:
+        print(f"[{spec['label']} FAIL] Missing deps_cache for {mc_ver}. Run: python tools/fetch_deps.py")
+        return False
+
+    stage_src = os.path.join(BASE_DIR, 'build', target_key, 'src')
+    out_dir = os.path.join(BASE_DIR, 'build', target_key, 'classes')
+    for d in (stage_src, out_dir):
+        if os.path.exists(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+
+    trunk_cnt = copy_java_tree(os.path.join(BASE_DIR, 'src', 'main', 'java'), stage_src, exclude_names=NEOFORGE_ONLY_FILES)
+    ver_overlay = os.path.join(BASE_DIR, 'versions', mc_ver, 'src', 'main', 'java')
+    ver_cnt = copy_java_tree(ver_overlay, stage_src) if os.path.isdir(ver_overlay) else 0
+    fab_shared_cnt = copy_java_tree(os.path.join(BASE_DIR, 'fabric', 'src', 'main', 'java'), stage_src)
+    fab_ver_cnt = copy_java_tree(os.path.join(BASE_DIR, spec['fabric_events_dir']), stage_src)
+
+    zol_jar = ensure_zoltraak_compile_jar(target_key)
+    mc_lib_jars = sorted(glob.glob(os.path.join(mc_dir, 'libs', '*.jar')))
+    fab_named_jars = sorted(glob.glob(os.path.join(fab_named_dir, '*.jar')))
+    cp_jars = [mc_named] + loader_jars + fab_named_jars + mc_lib_jars + [zol_jar]
+
+    staged_files = collect_java_files(stage_src)
+    print(f"[{spec['label']}] Compiling {len(staged_files)} staged files ({trunk_cnt} trunk, {ver_cnt} compat, {fab_shared_cnt + fab_ver_cnt} fabric) with Java {java_rel}...")
+    res = subprocess.run(
+        [javac_path, '-encoding', 'UTF-8', '--release', str(java_rel), '-proc:none',
+         '-cp', os.pathsep.join(cp_jars), '-d', out_dir] + staged_files,
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        print(f"[{spec['label']} FAIL] Compilation failed!")
+        print(res.stderr)
+        return False
+    print(f"[{spec['label']} SUCCESS] Compilation completed!")
+
+    res_src = os.path.join(BASE_DIR, 'src', 'main', 'resources')
+    shutil.copytree(res_src, out_dir, dirs_exist_ok=True)
+    nf_toml = os.path.join(out_dir, 'META-INF', 'neoforge.mods.toml')
+    if os.path.exists(nf_toml):
+        os.remove(nf_toml)
+
+    fab_res = os.path.join(BASE_DIR, 'fabric', 'src', 'main', 'resources')
+    shutil.copytree(fab_res, out_dir, dirs_exist_ok=True)
+    stamp_template_file(
+        os.path.join(fab_res, 'fabric.mod.json'),
+        os.path.join(out_dir, 'fabric.mod.json'),
+        {
+            '${mod_version}': MOD_VERSION,
+            '${mc_range}': spec['mc_range'],
+            '${java_major}': java_rel,
+            '${fabricloader_range}': spec['fabricloader_range'],
+        },
+    )
+    copy_legal_files(out_dir)
+
+    manifest_file = os.path.join(BASE_DIR, 'build', target_key, 'MANIFEST.MF')
+    write_manifest_file(manifest_file)
+    moj_jar = os.path.join(BASE_DIR, 'build', target_key, 'unmapped.jar')
+    final_jar = os.path.join(BASE_DIR, spec['jar_name'])
+    for p in (moj_jar, final_jar):
+        if os.path.exists(p):
+            os.remove(p)
+
+    res_jar = subprocess.run(
+        [jar_path, '--create', '--file', moj_jar, '--manifest', manifest_file, '-C', out_dir, '.'],
+        capture_output=True, text=True,
+    )
+    if res_jar.returncode != 0:
+        print(f"[{spec['label']} FAIL] Unmapped JAR creation failed!")
+        print(res_jar.stderr)
+        return False
+
+    print(f"[{spec['label']}] Remapping bytecode to Intermediary mappings for MC {mc_ver}...")
+    if not run_tiny_remapper(remapper_dir, moj_jar, final_jar, merged_tiny, 'named', 'intermediary', cp_jars):
+        print(f"[{spec['label']} FAIL] Intermediary remapping failed!")
+        return False
+    print(f"[{spec['label']} SUCCESS] Remapped and Created: {final_jar} ({os.path.getsize(final_jar)} bytes)")
     return True
 
 
@@ -534,7 +680,6 @@ def _has_parenthesized_ternary_in_expr(stripped):
     for i, ch in enumerate(stripped):
         if ch != '(':
             continue
-        # Find previous non-whitespace token to distinguish function calls from grouped expressions
         prev_idx = i - 1
         while prev_idx >= 0 and stripped[prev_idx].isspace():
             prev_idx -= 1
@@ -550,7 +695,6 @@ def _has_parenthesized_ternary_in_expr(stripped):
         if is_func_call:
             continue
 
-        # Scan balanced (...) and look for top-level '?' followed by ':' (with no ';' inside)
         depth = 1
         j = i + 1
         saw_q = False
@@ -595,13 +739,28 @@ def check_glsl_veil_and_spirv_safety(source, name):
 
     if '#ifndef ' not in source or '#endif' not in source:
         issues.append(f'{name}: missing #ifndef/#endif include guard')
-    # Allow texture2D ONLY inside guarded GLSL 120 fallback of alb_binding_gl.glsl
     if re.search(r'\btexture2D\s*\(', stripped):
         if name != 'alb_binding_gl.glsl' or '#if __VERSION__ >= 130' not in source:
             issues.append(f'{name}: uses deprecated texture2D() outside GLSL 120 version guard (breaks GLSL 330/SPIR-V)')
     if _has_parenthesized_ternary_in_expr(stripped):
         issues.append(f'{name}: nested parenthesized ternary inside expression (Veil AST hazard)')
     return issues
+
+
+def ensure_asm_verifier_compiled(remapper_dir):
+    v_src = os.path.join(BASE_DIR, 'tools', 'verify', 'AlbBytecodeVerifier.java')
+    v_bin = os.path.join(BASE_DIR, 'build', 'verify_classes')
+    os.makedirs(v_bin, exist_ok=True)
+    v_cls = os.path.join(v_bin, 'AlbBytecodeVerifier.class')
+    if not os.path.isfile(v_cls) or os.path.getmtime(v_cls) < os.path.getmtime(v_src):
+        asm_cp = os.pathsep.join(glob.glob(os.path.join(remapper_dir, '*.jar')))
+        res = subprocess.run(
+            [javac_path, '-encoding', 'UTF-8', '--release', '17', '-cp', asm_cp, '-d', v_bin, v_src],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f'Failed compiling AlbBytecodeVerifier.java:\n{res.stderr}')
+    return v_bin
 
 
 def verify_api_jar():
@@ -625,7 +784,7 @@ def verify_api_jar():
         api_leaks = []
         forbidden_refs = (
             b'net/minecraft/', b'com/mojang/', b'org/lwjgl/',
-            b'net/neoforged/', b'net/minecraftforge/', b'net/fabricmc/',
+            b'net/neoforged/', b'net/minecraftforge/', b'net/fabricmc/', b'com/terraformersmc/',
         )
         cls_count = 0
         for n in names:
@@ -650,7 +809,7 @@ def verify_api_jar():
         )
         rep.check(
             not api_leaks,
-            'API zero-dependency purity: 0 MC/GL/VK/NeoForge/Forge/Fabric references',
+            'API zero-dependency purity: 0 MC/GL/VK/NeoForge/Forge/Fabric/ModMenu references',
             f'API leaks: {api_leaks}',
         )
         lic_ok = 'LICENSE' in names and 'META-INF/LICENSE' in names and 'Apache License' in z.read('LICENSE').decode('utf-8', errors='replace')
@@ -678,6 +837,8 @@ def verify_jar(target_key):
     if target_key == 'api':
         return verify_api_jar()
     spec = TARGET_SPECS[target_key]
+    loader = spec['loader']
+    mc_ver = spec['mc_version']
     jar_file = os.path.join(BASE_DIR, spec['jar_name'])
     print('\n==================================================')
     print(f"  TESTING: {spec['label']} ({spec['jar_name']})")
@@ -714,15 +875,28 @@ def verify_jar(target_key):
         mp = spec['manifest_path']
         m_ok = False
         if mp in names:
-            mc = z.read(mp).decode('utf-8', errors='replace')
-            m_ok = (
-                '${mod_version}' not in mc
-                and f'modId="{MOD_ID}"' in mc
-                and f'version="{MOD_VERSION}"' in mc
-                and 'license="Apache-2.0"' in mc
-                and 'logoFile="logo.png"' in mc
-            )
-        rep.check(m_ok, f'Mod manifest ({mp}): modId={MOD_ID}, version={MOD_VERSION}, Apache-2.0, logoFile="logo.png"', f'Invalid manifest {mp}')
+            mc_text = z.read(mp).decode('utf-8', errors='replace')
+            if loader == 'fabric':
+                fm = json.loads(mc_text)
+                m_ok = (
+                    '${' not in mc_text
+                    and fm.get('id') == MOD_ID
+                    and fm.get('version') == MOD_VERSION
+                    and fm.get('license') == 'Apache-2.0'
+                    and fm.get('icon') == 'logo.png'
+                    and fm.get('environment') == 'client'
+                    and 'client' in fm.get('entrypoints', {})
+                    and 'modmenu' in fm.get('entrypoints', {})
+                )
+            else:
+                m_ok = (
+                    '${mod_version}' not in mc_text
+                    and f'modId="{MOD_ID}"' in mc_text
+                    and f'version="{MOD_VERSION}"' in mc_text
+                    and 'license="Apache-2.0"' in mc_text
+                    and 'logoFile="logo.png"' in mc_text
+                )
+        rep.check(m_ok, f'Mod manifest ({mp}): modId={MOD_ID}, version={MOD_VERSION}, Apache-2.0, logo.png', f'Invalid manifest {mp}')
         logo_ok = 'logo.png' in names and z.read('logo.png').startswith(b'\x89PNG\r\n\x1a\n')
         rep.check(logo_ok, 'Bundled mod icon: logo.png (valid PNG) verified at JAR root', 'Missing or invalid logo.png at JAR root')
         lic_ok = 'LICENSE' in names and 'META-INF/LICENSE' in names and 'Apache License' in z.read('LICENSE').decode('utf-8', errors='replace')
@@ -805,12 +979,20 @@ def verify_jar(target_key):
             f'Patch recipe issues: {recipe_issues}',
         )
 
-        # 6. Dedicated-Server Dist-Safety on Public API (zero client/MC/GL/VK references in api/*)
+        # 6. Public API + Decoupled Config purity
         api_leaks = []
-        forbidden_api_refs = (b'net/minecraft/', b'com/mojang/', b'org/lwjgl/', b'net/neoforged/', b'net/minecraftforge/')
+        forbidden_api_refs = (
+            b'net/minecraft/', b'com/mojang/', b'org/lwjgl/',
+            b'net/neoforged/', b'net/minecraftforge/', b'net/fabricmc/', b'com/terraformersmc/',
+        )
+        config_spec_leaks = []
         for n in names:
-            if n.startswith('com/frierenflight/arcanelight/api/') and n.endswith('.class'):
-                raw = z.read(n)
+            if not n.endswith('.class'):
+                continue
+            raw = z.read(n)
+            if b'ModConfigSpec' in raw or b'ForgeConfigSpec' in raw or b'com/electronwill/nightconfig/' in raw:
+                config_spec_leaks.append(n)
+            if n.startswith('com/frierenflight/arcanelight/api/'):
                 for marker in forbidden_api_refs:
                     if marker in raw:
                         api_leaks.append(f"{os.path.basename(n)}->{marker.decode('ascii')}")
@@ -819,23 +1001,42 @@ def verify_jar(target_key):
             'Public API purity & Dist-Safety: com.frierenflight.arcanelight.api.* has 0 MC/GL/VK/loader references',
             f'API purity leaks: {api_leaks}',
         )
+        rep.check(
+            not config_spec_leaks,
+            'Decoupled Config purity: 0 ModConfigSpec / ForgeConfigSpec / NightConfig references across all classes',
+            f'Legacy config leaks: {config_spec_leaks}',
+        )
 
-        # 7. Forge-specific isolation & SRG checks
-        if target_key == 'forge':
-            nf_leaks = []
-            for n in names:
-                if not n.endswith('.class'):
-                    continue
-                raw = z.read(n)
-                for m in NEOFORGE_ONLY_BYTECODE_MARKERS:
-                    if m in raw:
-                        nf_leaks.append(f"{n}:{m.decode('ascii')}")
-            rep.check(
-                not nf_leaks,
-                'Forge bytecode isolation: Zero NeoForge-only markers leaked into Forge JAR',
-                f'Forge NeoForge leaks: {nf_leaks[:8]}',
-            )
+        # 7. Loader & MC-Version Isolation Checks
+        forbidden_by_target = []
+        if loader == 'forge':
+            forbidden_by_target.extend([b'net/neoforged/', b'net/fabricmc/', b'com/terraformersmc/'])
+        elif loader == 'neoforge':
+            forbidden_by_target.extend([b'net/minecraftforge/', b'net/fabricmc/', b'com/terraformersmc/'])
+        elif loader == 'fabric':
+            forbidden_by_target.extend([b'net/neoforged/', b'net/minecraftforge/'])
 
+        if mc_ver == '1.20.1':
+            forbidden_by_target.append(b'fromNamespaceAndPath')
+        if mc_ver == '1.21.4':
+            forbidden_by_target.extend([b'getMinBuildHeight', b'getMaxBuildHeight', b'RegisterClientReloadListenersEvent'])
+
+        isolation_leaks = []
+        for n in names:
+            if not n.endswith('.class'):
+                continue
+            raw = z.read(n)
+            for marker in forbidden_by_target:
+                if marker in raw:
+                    isolation_leaks.append(f"{os.path.basename(n)}:{marker.decode('ascii')}")
+        rep.check(
+            not isolation_leaks,
+            f'Loader & MC {mc_ver} isolation: 0 cross-loader or wrong-MC-version bytecode leaks',
+            f'Isolation leaks: {isolation_leaks[:8]}',
+        )
+
+        # 8. Target-specific remapping checks (SRG for Forge, Intermediary for Fabric)
+        if loader == 'forge':
             srg_targets = (
                 'com/frierenflight/arcanelight/client/backend/gl/AlbFloatDataTexture.class',
                 'com/frierenflight/arcanelight/client/gui/PatcherScreen.class',
@@ -847,44 +1048,55 @@ def verify_jar(target_key):
                 f'Forge SRG remapping: Verified m_ runtime bytecode in {len(srg_targets)} core client classes',
                 f'Forge SRG missing m_ methods in: {missing_srg}',
             )
-
-    # 8. Optional ASM Bytecode Link & Dedicated-Server Dist-Safety Verifier from sibling Zoltraak repo
-    verifier_src = os.path.join(SIBLING_ZOLTRAAK_DIR, 'tools', 'verify', 'BytecodeLinkVerifier.java')
-    remapper_dir = resolve_dep_dir(os.path.join('tools', 'remapper'))
-    if os.path.isfile(verifier_src) and os.path.isdir(remapper_dir):
-        v_bin = os.path.join(BASE_DIR, 'build', 'verify_classes')
-        os.makedirs(v_bin, exist_ok=True)
-        asm_cp = os.pathsep.join(glob.glob(os.path.join(remapper_dir, '*.jar')))
-        if not os.path.isfile(os.path.join(v_bin, 'BytecodeLinkVerifier.class')):
-            subprocess.run(
-                [javac_path, '-cp', asm_cp, '-d', v_bin, verifier_src],
-                check=True, capture_output=True, text=True,
+        elif loader == 'fabric':
+            interm_targets = (
+                'com/frierenflight/arcanelight/client/backend/gl/AlbFloatDataTexture.class',
+                'com/frierenflight/arcanelight/client/gui/PatcherScreen.class',
+                'com/frierenflight/arcanelight/fabric/client/FabricClientEvents.class',
             )
-        dep_dir = resolve_dep_dir('libs' if target_key == 'neoforge' else 'libs_forge')
-        stage_deps = os.path.join(BASE_DIR, 'build', f'verify_deps_{target_key}')
-        if os.path.exists(stage_deps):
-            shutil.rmtree(stage_deps)
-        os.makedirs(stage_deps, exist_ok=True)
-        dep_jars = list(glob.glob(os.path.join(dep_dir, '*.jar')))
-        zol_jar = find_optional_zoltraak_jar(target_key)
-        if zol_jar:
-            dep_jars.append(zol_jar)
-        for dj in dep_jars:
-            dst = os.path.join(stage_deps, os.path.basename(dj))
-            try:
-                os.link(dj, dst)
-            except OSError:
-                shutil.copy2(dj, dst)
+            missing_interm = [
+                t for t in interm_targets
+                if t not in names or (b'net/minecraft/class_' not in z.read(t) or b'method_' not in z.read(t))
+            ]
+            rep.check(
+                not missing_interm,
+                f'Fabric Intermediary remapping: Verified net/minecraft/class_ & method_ bytecode in {len(interm_targets)} core client classes',
+                f'Fabric Intermediary missing remapped symbols in: {missing_interm}',
+            )
 
+    # 9. Offline ASM Bytecode Link & Dedicated-Server Dist-Safety Check
+    remapper_dir = resolve_dep_dir(os.path.join('tools', 'remapper'))
+    if os.path.isdir(remapper_dir):
+        v_bin = ensure_asm_verifier_compiled(remapper_dir)
+        asm_cp = os.pathsep.join(glob.glob(os.path.join(remapper_dir, '*.jar')))
         cmd = [
             java_path, '-cp', f'{v_bin}{os.pathsep}{asm_cp}',
-            'BytecodeLinkVerifier',
-            '--target', target_key,
+            'AlbBytecodeVerifier',
+            '--target', loader,
             '--mod-jar', jar_file,
-            '--libs-dir', stage_deps,
         ]
-        if target_key == 'forge':
+        zol_jar = ensure_zoltraak_compile_jar(loader if target_key in ('neoforge', 'forge') else target_key)
+        cmd.extend(['--dep-jar', zol_jar])
+
+        if target_key == 'neoforge':
+            cmd.extend(['--libs-dir', resolve_dep_dir('libs')])
+        elif target_key == 'forge':
+            cmd.extend(['--libs-dir', resolve_dep_dir('libs_forge')])
             cmd.extend(['--srg-mappings', os.path.join(remapper_dir, 'mappings-srg.tiny')])
+        elif target_key == 'neoforge-1.21.4':
+            mc_dir = os.path.join(DEPS_CACHE, 'mc', '1.21.4')
+            cmd.extend(['--dep-jar', os.path.join(mc_dir, 'client-1.21.4-named.jar')])
+            cmd.extend(['--libs-dir', os.path.join(mc_dir, 'libs')])
+            cmd.extend(['--libs-dir', os.path.join(DEPS_CACHE, 'neoforge-1.21.4')])
+        elif loader == 'fabric':
+            mc_dir = os.path.join(DEPS_CACHE, 'mc', mc_ver)
+            fab_dir = os.path.join(DEPS_CACHE, 'fabric', mc_ver)
+            cmd.extend(['--dep-jar', os.path.join(mc_dir, f'client-{mc_ver}-intermediary.jar')])
+            cmd.extend(['--libs-dir', os.path.join(mc_dir, 'libs')])
+            cmd.extend(['--libs-dir', os.path.join(fab_dir, 'intermediary')])
+            for lj in glob.glob(os.path.join(fab_dir, 'fabric-loader-*.jar')):
+                cmd.extend(['--dep-jar', lj])
+
         res_v = subprocess.run(cmd, capture_output=True, text=True)
         ok_v = res_v.returncode == 0
         summary_line = (res_v.stdout or '').strip().splitlines()[-1] if (res_v.stdout or '').strip() else ''
@@ -921,20 +1133,13 @@ def run_java_unit_tests():
     nf_jar = os.path.join(BASE_DIR, TARGET_SPECS['neoforge']['jar_name'])
     prod_cp = nf_classes if os.path.isdir(nf_classes) else nf_jar
     if not os.path.exists(prod_cp):
-        if not build_neoforge():
+        if not build_neoforge_1211():
             return False
         prod_cp = nf_classes
 
     libs_dir = resolve_dep_dir('libs')
-    zol_jar = find_optional_zoltraak_jar('neoforge')
-    cp_entries = [prod_cp, os.path.join(libs_dir, '*')]
-    if zol_jar:
-        cp_entries.append(zol_jar)
-    libs_forge = resolve_dep_dir('libs_forge')
-    for extra in ('night-config-core.jar', 'night-config-toml.jar'):
-        cand = os.path.join(libs_forge, extra)
-        if os.path.exists(cand):
-            cp_entries.append(cand)
+    zol_jar = ensure_zoltraak_compile_jar('neoforge')
+    cp_entries = [prod_cp, os.path.join(libs_dir, '*'), zol_jar]
     compile_cp = os.pathsep.join(cp_entries)
 
     test_files = []
@@ -955,7 +1160,7 @@ def run_java_unit_tests():
     os.makedirs(test_bin, exist_ok=True)
 
     res_cmp = subprocess.run(
-        [javac_path, '-encoding', 'UTF-8', '-source', '21', '-target', '21', '-proc:none',
+        [javac_path, '-encoding', 'UTF-8', '--release', '21', '-proc:none',
          '-cp', compile_cp, '-d', test_bin] + test_files,
         capture_output=True, text=True,
     )
@@ -977,14 +1182,34 @@ def run_java_unit_tests():
     return res_run.returncode == 0
 
 
+def build_target(target_key):
+    if target_key == 'api':
+        return build_api()
+    if target_key == 'neoforge':
+        return build_neoforge_1211()
+    if target_key == 'neoforge-1.21.4':
+        return build_neoforge_1214()
+    if target_key == 'forge':
+        return build_forge()
+    if target_key.startswith('fabric-'):
+        return build_fabric(target_key)
+    raise ValueError(f'Unknown target: {target_key}')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Arcane Light Bridge Multi-Loader Builder & Verifier')
     parser.add_argument('--clean', action='store_true')
-    parser.add_argument('--target', choices=('api', 'neoforge', 'forge', 'all'), default=None)
+    parser.add_argument('--fetch-deps', action='store_true', help='Bootstrap official MC/Fabric/NeoForge deps into deps_cache/')
+    parser.add_argument('--target', choices=ALL_TARGETS + ('all',), default=None)
     parser.add_argument('--verify', action='store_true')
     parser.add_argument('--test', action='store_true')
     parser.add_argument('--unit-test', action='store_true')
     args = parser.parse_args()
+
+    if args.fetch_deps:
+        res_f = subprocess.run([sys.executable, os.path.join(BASE_DIR, 'tools', 'fetch_deps.py')])
+        if res_f.returncode != 0:
+            sys.exit(res_f.returncode)
 
     if args.unit_test:
         ok = run_python_unit_tests() and run_java_unit_tests()
@@ -996,22 +1221,16 @@ def main():
     ok = True
     targets = []
     if args.target == 'all':
-        targets = ['api', 'neoforge', 'forge']
+        targets = list(ALL_TARGETS)
     elif args.target:
         targets = [args.target]
 
     for t in targets:
-        if t == 'api':
-            built = build_api()
-        elif t == 'neoforge':
-            built = build_neoforge()
-        else:
-            built = build_forge()
-        if not built:
+        if not build_target(t):
             sys.exit(1)
 
     if args.verify or args.test:
-        check_targets = targets if targets else ['api', 'neoforge', 'forge']
+        check_targets = targets if targets else list(ALL_TARGETS)
         for t in check_targets:
             if not verify_jar(t):
                 ok = False
